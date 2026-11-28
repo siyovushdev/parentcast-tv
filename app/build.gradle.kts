@@ -11,8 +11,8 @@ android {
         applicationId = "dev.siyovush.parentcast.tv"
         minSdk = 33
         targetSdk = 35
-        versionCode = 32
-        versionName = "0.1.0-online-playlist-repeat-beta"
+        versionCode = 33
+        versionName = "0.1.0-online-next-beta"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

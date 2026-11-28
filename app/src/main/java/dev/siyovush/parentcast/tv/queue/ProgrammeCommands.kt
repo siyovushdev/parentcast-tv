@@ -11,6 +11,8 @@ sealed interface ProgrammeCommand {
     data class RemoveVideos(val videoIds: List<String>): ProgrammeCommand
     data class Favorite(val videoId: String,val value: Boolean): ProgrammeCommand
     data class PlayNext(val videoId: String?): ProgrammeCommand
+    data class EnqueueOnline(val entry: OnlineQueueEntry): ProgrammeCommand
+    data class RemoveOnline(val entry: OnlineQueueEntry): ProgrammeCommand
     data class StopAfter(val value: Boolean): ProgrammeCommand
     data class Repeat(val mode: RepeatMode): ProgrammeCommand
     data class AddBookmark(val videoId: String,val name: String,val positionMs: Long): ProgrammeCommand
@@ -84,6 +86,8 @@ fun QueueState.applyProgramme(command: ProgrammeCommand): QueueState {
             copy(playNext=command.videoId?.let(::NextVideo))
         }
         is ProgrammeCommand.StopAfter -> copy(stopAfterCurrent=command.value)
+        is ProgrammeCommand.EnqueueOnline -> enqueueOnline(command.entry)
+        is ProgrammeCommand.RemoveOnline -> copy(onlineQueue = upcomingOnline().filterNot { it == command.entry })
         is ProgrammeCommand.Repeat -> copy(repeatMode=command.mode)
         is ProgrammeCommand.AddBookmark -> {
             selected(listOf(command.videoId));require(progress.values.sumOf { it.bookmarks.size }<1000);val old=progress[command.videoId] ?: VideoProgress()

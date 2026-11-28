@@ -774,15 +774,16 @@ function selectedPayload() {
     return payload;
 }
 
-async function applyPreview(download = false) {
+async function applyPreview(download = false, queueOnline = false) {
     if (!state) return;
     const payload = {...selectedPayload(), queueVersion: state.queueVersion, idempotencyKey: commandKey()};
     if(Array.isArray(state.groups))payload.groupName=byId("playlistGroupName").value.trim();
+    if(queueOnline)payload.queueOnline=true;
     return withBusy("apply", async () => {
         try {
             const after=download && typeof importDownloadPlan === "function" ? importDownloadPlan() : null;
             await perform(`apply-preview-${commandKey()}`, "/api/playlists/apply", payload, after);
-            if(!download && typeof showFamilyPage === "function")showFamilyPage("library");
+            if(!download && typeof showFamilyPage === "function")showFamilyPage(queueOnline?"remote":"library");
         } catch (error) {
             byId("playlistMessage").textContent = isQueueVersionConflict(error)
                 ? "Очередь изменилась. Проверьте актуальную очередь и нажмите «Добавить выбранные» снова для нового подтверждения."

@@ -13,6 +13,12 @@ const storage={storageVersion:1,selectedId:'internal',volumes:[{id:'internal',na
 const clip={previewId:'single-fixture',status:'COMPLETE',videoId:'video000099',title:'Новый <b>ролик</b>',durationSeconds:180,qualities:[{id:'q480',height:480,sizeBytes:10000000},{id:'q720',height:720,sizeBytes:null}]};
 const playlist={previewId:'playlist-fixture',status:'COMPLETE',provider:'YOUTUBE',title:'Уроки',reportedCount:3,entries:[3,1,2].map((n,i)=>({index:i+1,videoId:'video00001'+n,title:'Урок '+n,durationSeconds:60,availability:'AVAILABLE',selectable:true}))};
 let failNext=false,failPreparation=false,rejectFrame=false,lastUndo=null;
+function queueOnline(entry, remove=false) {
+  const pending=state.programme.onlineQueue ||= [];
+  const exists=e=>e.groupId===entry.groupId&&e.videoId===entry.videoId;
+  if(remove)state.programme.onlineQueue=pending.filter(e=>!exists(e));
+  else if(!pending.some(exists))pending.push(entry);
+}
 function response(res,result,status=200){res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(result));}
 function changed(){state.queueVersion++;state.programme.queueVersion=state.queueVersion;state.programme.undo={available:true,id:'undo-'+state.queueVersion,label:'изменение программы'};}
 function storeUndo(){lastUndo=structuredClone({groups:state.groups,looseVideoIds:state.programme.looseVideoIds});}
@@ -38,6 +44,7 @@ const server=http.createServer(async(req,res)=>{
   else if(body.action==='PLAY_NEXT')p.playNextVideoId=body.videoId;
   else if(body.action==='STOP_AFTER_CURRENT')p.stopAfterCurrent=body.value;
   else if(body.action==='SET_REPEAT')p.repeatMode=body.mode;
+  else if(['QUEUE_ONLINE','REMOVE_ONLINE'].includes(body.action))queueOnline({videoId:body.videoId||null,groupId:body.groupId||null},body.action==='REMOVE_ONLINE');
   else if(body.action==='CHILD_SCREEN')p.childScreen={enabled:body.enabled,groupIds:body.groupIds};
   else if(body.action==='BOOKMARK_ADD')p.videos.find(v=>v.videoId===body.videoId).bookmarks.push({id:'bm1',name:body.name,positionMs:body.positionMs});
   else if(body.action==='BOOKMARK_DELETE')p.videos.find(v=>v.videoId===body.videoId).bookmarks=[];
@@ -58,10 +65,32 @@ const server=http.createServer(async(req,res)=>{
  else if(pathname==='/api/video/preview')result={preview:{...clip,status:'LOADING'}};
  else if(pathname.startsWith('/api/video/preview/'))result={preview:clip};
  else if(pathname==='/api/video/cancel')result={preview:{...clip,status:'CANCELLED'}};
- else if(pathname==='/api/video/apply'){assert.equal(body.queueVersion,state.queueVersion);if(!['ADD','WATCH_ONLINE'].includes(body.action))assert.equal(body.storageVersion,storage.storageVersion);if(body.action!=='ADD')assert(['q480','q720'].includes(body.qualityId));result={videoId:clip.videoId,groupId:body.groupId||null,queueVersion:state.queueVersion,stage:failPreparation?'SAVED':['WATCH_SAVE','WATCH_ONLINE'].includes(body.action)?'PLAYING':body.action==='DOWNLOAD_LATER'?'PREPARING':'SAVED',...(failPreparation?{error:'NO_SPACE'}:{})};}
+ else if(pathname==='/api/video/apply'){
+  assert.equal(body.queueVersion,state.queueVersion);
+  if(body.action==='QUEUE_ONLINE'){
+   assert.equal(body.storageVersion,undefined);
+   assert.equal(body.qualityId,undefined);
+   if(!state.items.some(i=>i.videoId===clip.videoId))state.items.push({...clip,queueItemId:'new-online',local:false});
+   queueOnline({videoId:clip.videoId,groupId:null});
+   changed();result={videoId:clip.videoId,queueVersion:state.queueVersion,stage:'QUEUED_ONLINE'};
+  }else{
+   if(!['ADD','WATCH_ONLINE'].includes(body.action))assert.equal(body.storageVersion,storage.storageVersion);
+   if(body.action!=='ADD')assert(['q480','q720'].includes(body.qualityId));
+   result={videoId:clip.videoId,groupId:body.groupId||null,queueVersion:state.queueVersion,stage:failPreparation?'SAVED':['WATCH_SAVE','WATCH_ONLINE'].includes(body.action)?'PLAYING':body.action==='DOWNLOAD_LATER'?'PREPARING':'SAVED',...(failPreparation?{error:'NO_SPACE'}:{})};
+  }
+ }
  else if(pathname==='/api/playlists/preview')result={previewId:playlist.previewId};
  else if(pathname.startsWith('/api/playlists/preview/'))result=playlist;
  else if(pathname==='/api/playlists/cancel')result={...playlist,status:'CANCELLED'};
+ else if(pathname==='/api/playlists/apply'){
+  assert.equal(body.queueVersion,state.queueVersion);
+  assert.equal(body.queueOnline,true);
+  assert.deepEqual(body.orderedIndices,[2,3,1]);
+  const group={id:'import-online',name:'Импортированная программа',videoIds:[items[3].videoId],source:'YOUTUBE_PLAYLIST'};
+  state.groups.push(group);
+  queueOnline({videoId:null,groupId:group.id});
+  changed();result={...state,addition:{groupId:group.id,added:0,skipped:1}};
+ }
  else if(pathname==='/api/covers/frame'){if(rejectFrame)return response(res,{error:rejectFrame===503?'COVER_STORAGE_ERROR':'FRAME_UNAVAILABLE'},rejectFrame===503?503:409);result={coverImageId:'a'.repeat(64)};}
  else if(pathname.startsWith('/api/covers/'))result={image:'data:image/jpeg;base64,/9j/2Q=='};
  else return response(res,{error:'NOT_FOUND'},404);
@@ -156,6 +185,26 @@ try{
  await ev('showFamilyPage("remote");const repeatTestSelect=document.getElementById("repeatMode");repeatTestSelect.value="PLAYLIST";repeatTestSelect.dispatchEvent(new Event("change"))');
  await wait('state.programme.repeatMode==="PLAYLIST"');
  assert.match(await ev('document.getElementById("queueSummary").textContent'),/Онлайн.*Повтор плейлиста/);
+ const beforeOnlineQueue=[state.currentIndex,state.status,state.intent,state.playbackGeneration];
+ await ev('showFamilyPage("library");libraryGroupId="g2";programmeViewKey=null;renderQueue()');
+ await click('[data-group-action="queue-online"]');
+ await wait('state.programme.onlineQueue?.some(e=>e.groupId==="g2")');
+ await ev('showFamilyPage("remote")');
+ assert.match(await ev('document.getElementById("onlineQueueItems").textContent'),/Второй плейлист/);
+ await click('#onlineQueueItems button');
+ await wait('state.programme.onlineQueue.length===0');
+ await ev('showFamilyPage("add");document.getElementById("playlistUrl").value="https://youtu.be/video000099"');
+ await click('#playlistPreviewButton');await wait('videoPreview?.status==="COMPLETE"');
+ await click('#singleQueueOnline');await wait('familyPage==="remote"&&!videoPreviewBusy');
+ assert.equal(state.programme.onlineQueue[0].videoId,clip.videoId);
+ await ev('showFamilyPage("add");document.getElementById("playlistUrl").value="https://youtube.com/playlist?list=PLfixture"');
+ await click('#playlistPreviewButton');await wait('preview?.status==="COMPLETE"');
+ await click('#playlistSelectAllButton');
+ await ev('byId("playlistOrderMode").value="episode";byId("playlistOrderMode").dispatchEvent(new Event("change"))');
+ await click('#importReviewButton');await click('#playlistQueueOnline');
+ await wait('familyPage==="remote"&&state.programme.onlineQueue.length===2');
+ assert.deepEqual(state.programme.onlineQueue,[{videoId:clip.videoId,groupId:null},{videoId:null,groupId:'import-online'}]);
+ assert.deepEqual([state.currentIndex,state.status,state.intent,state.playbackGeneration],beforeOnlineQueue);
  await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
- assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, playlist start online without storage, repeat selection and live UI separation, editor and existing programme controls. Synthetic API only.');await send('Browser.close');
+ assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, online playlist, repeat, online queue from library and imports without interrupting playback, editor and existing programme controls. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}

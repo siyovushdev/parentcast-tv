@@ -111,7 +111,9 @@ function renderProgrammeGroups() {
         const play=groupButton("Смотреть сначала","play",selected.id);play.disabled ||= !members[0]||!videoCanWatch(members[0]);
         const playOnline=groupButton("Смотреть плейлист онлайн","play-online",selected.id);
         playOnline.disabled ||= !members.some(item=>!item.local) || (members[0]?.local && !videoReady(members[0]));
-        controls.append(play,playOnline,groupButton("Скачать плейлист","prepare",selected.id),groupButton("Изменить порядок","edit",selected.id));
+        const queueOnline=groupButton("В очередь онлайн","queue-online",selected.id);
+        queueOnline.disabled ||= !members.some(item=>!item.local) || (members[0]?.local && !videoReady(members[0]));
+        controls.append(play,playOnline,queueOnline,groupButton("Скачать плейлист","prepare",selected.id),groupButton("Изменить порядок","edit",selected.id));
         const more=groupElement("details"),body=groupElement("div","more-actions");more.append(groupElement("summary","","Ещё"),body);
         const up=groupButton("↑ Выше в медиатеке","up",selected.id);up.disabled ||= index<=0;
         const down=groupButton("↓ Ниже в медиатеке","down",selected.id);down.disabled ||= index===(state.groups||[]).length-1;
@@ -135,6 +137,8 @@ async function programmeAction(button) {
             if(!group)return;
             await perform("prepare-playlist-"+commandKey(),"/api/prepared",{action:"ENABLE",groupId:id,queueVersion:state.queueVersion,idempotencyKey:commandKey()});
             byId("queueOrderMessage").textContent=`Готовим плейлист «${group.name}». Текущий просмотр не остановлен.`;
+        } else if(action === "queue-online") {
+            if(group)await enqueueOnline({groupId:group.id});
         } else if(action === "play" || action === "play-online" || action === "watch-video") {
             const item=action === "watch-video" ? state.items.find(e=>e.queueItemId === button.dataset.itemId) : state.items.find(e=>e.videoId === group?.videoIds[0]);
             const onlinePlaylist = action === "play-online" || (action === "watch-video" && groupPlaysOnline(id));

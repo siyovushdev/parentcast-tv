@@ -81,7 +81,7 @@ function initializeFamilyLayout() {
     selection.append(byId("playlistEntries"),familyTemplate('<div class="controls"><button id="importReviewButton" type="button" disabled>Далее: сохранение</button><button id="importSourceBack" type="button" class="secondary">Назад к ссылке</button></div>'));
     byId("playlistPreview").insertBefore(selection,byId("playlistConfirm"));
     const confirm=byId("playlistConfirm");confirm.prepend(familyTemplate('<div class="import-review"><label>Куда скачивать<select id="importStorage"><option value="">Получаем хранилища…</option></select></label><p id="importStorageHint" class="muted small"></p><p id="importFinalSummary"></p><details><summary>Окончательный порядок видео</summary><ol id="importFinalOrder" class="import-final-list"></ol></details></div>'));
-    const actions=familyElement("div","controls");actions.append(familyTemplate('<button id="playlistDownloadButton" type="button" disabled>Сохранить и скачать</button>'),byId("playlistApplyButton"),familyTemplate('<button id="importSelectionBack" type="button" class="secondary">Назад к выбору</button>'));confirm.insertBefore(actions,byId("collectionName").closest("label"));
+    const actions=familyElement("div","controls");actions.append(familyTemplate('<button id="playlistDownloadButton" type="button" disabled>Сохранить и скачать</button>'),familyTemplate('<button id="playlistQueueOnline" type="button" class="secondary" disabled>В очередь онлайн</button>'),byId("playlistApplyButton"),familyTemplate('<button id="importSelectionBack" type="button" class="secondary">Назад к выбору</button>'));confirm.insertBefore(actions,byId("collectionName").closest("label"));
     confirm.insertBefore(familyElement("p","notice","Плейлист добавится в программу. Просмотр не запустится."),actions);
     const collectionBox=familyElement("details","card");collectionBox.append(familyElement("summary","","Сохранить подборку для повторного добавления"),byId("collectionName").closest("label"),byId("collectionSaveButton"),byId("collectionSnapshotNote"));confirm.append(collectionBox);
     addition.append(familyTemplate('<section id="singleVideoConfirm" class="card" hidden><h2>Добавить отдельное видео</h2><p id="singleVideoLink" class="muted"></p><p class="muted small">Название и длительность появятся после получения данных. Просмотр не запустится.</p><div class="controls"><button id="singleVideoApply" type="button">Добавить в программу</button><button id="singleVideoBack" type="button" class="secondary">Назад</button></div></section>'));
@@ -125,8 +125,9 @@ function renderFamilyState(){
     byId("nowTitle").textContent=state.currentTitle||current?.title||"Ролик не выбран";
     byId("nowNext").textContent=next?"Далее: "+(next.title||"Название ещё не получено"):current?"В конце программы — остановка":"Добавьте выбранные вами видео";
     byId("nextVideoTitle").textContent=next?.title||(next?"Название ещё не получено":"В конце программы — остановка");
-    byId("nextVideoMeta").textContent=next?[nextProgrammeGroup()?.name,formatDuration(next.durationSeconds),typeof videoReady==="function"&&videoReady(next)?"Скачано":"Ещё не скачано"].filter(Boolean).join(" · "):"";
-    const canStart=!!current&&(typeof videoCanWatch!=="function"||videoCanWatch(current));
+    byId("nextVideoMeta").textContent=next?[nextProgrammeGroup()?.name,formatDuration(next.durationSeconds),state.programme?.nextOnline?"Онлайн":typeof videoReady==="function"&&videoReady(next)?"Скачано":"Ещё не скачано"].filter(Boolean).join(" · "):"";
+    const onlineCurrent = current && !current.local && (state.programme?.onlineSingle || state.programme?.onlinePlaylist);
+    const canStart=!!current&&(onlineCurrent||typeof videoCanWatch!=="function"||videoCanWatch(current));
     const toggle=byId("nowToggle");toggle.textContent=state.intent==="PLAY"?"Пауза":canStart?"Продолжить":"Не готово";toggle.dataset.familyPlayback=state.intent==="PLAY"?"PAUSE_RESUME":"PLAY";toggle.disabled=!current||(state.intent!=="PLAY"&&!canStart);
     byId("resumePlayback").disabled=!canStart;
     byId("libraryResume").querySelector("button").disabled=!canStart;
@@ -167,6 +168,7 @@ function syncImportFlow(){
     byId("playlistOrderHint").textContent=mode==="episode"?"Видео с явным номером серии идут по возрастанию. Без номера — в конце; проверьте список.":mode==="source"?"Сейчас показан порядок источника. Выберите порядок серий до добавления.":mode==="reverse"?"Порядок источника развёрнут. Проверьте последовательность ниже.":"Ваш порядок сохранится после подтверждения. Стрелки и номер позиции работают и на телефоне.";
     if(!byId("playlistApplyButton").textContent.includes("уже"))byId("playlistApplyButton").textContent="Только сохранить";
     byId("playlistDownloadButton").disabled=byId("playlistApplyButton").disabled||storageBusy||!storageState||!storageState.volumes.some(v=>v.id===byId("importStorage").value&&v.mounted&&v.writable);
+    byId("playlistQueueOnline").disabled=!previewCanApply()||!selectedIndices.size||!state||busyActions.has("apply")||hasPending("/api/playlists/apply","previewId",preview.previewId);
     if(importStep===3&&previewCanApply()){
         const selected=orderedPreviewEntries().filter(e=>selectedIndices.has(e.index));
         byId("importFinalSummary").textContent=`Будет сохранено ${selected.length} видео. Порядок: ${byId("playlistOrderMode").selectedOptions?.[0]?.textContent||mode}.`;
@@ -233,6 +235,7 @@ byId("importSourceBack").addEventListener("click",()=>{importStep=1;syncImportFl
 byId("singleVideoBack").addEventListener("click",()=>{importSingleLink="";importStep=1;syncImportFlow();});
 byId("singleVideoApply").addEventListener("click",()=>run(async()=>{if(!importSingleLink||!state)return;await withBusy("single-add",async()=>{byId("singleVideoApply").disabled=true;try{await perform("single-add-"+commandKey(),"/api/queue/add",{links:[importSingleLink],queueVersion:state.queueVersion,idempotencyKey:commandKey()});importSingleLink="";importStep=1;showFamilyPage("library");}finally{byId("singleVideoApply").disabled=false;}});}));
 byId("playlistDownloadButton").addEventListener("click",()=>run(()=>applyPreview(true)));
+byId("playlistQueueOnline").addEventListener("click",()=>run(()=>applyPreview(false,true)));
 byId("storageRefresh").addEventListener("click",()=>run(refreshStorage));
 byId("storageChoose").addEventListener("click",()=>run(()=>mutateStorage("SELECT")));
 byId("storageMigrate").addEventListener("click",()=>run(()=>mutateStorage("MIGRATE")));

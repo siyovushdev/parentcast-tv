@@ -123,14 +123,14 @@ class PlaybackCoordinator(
     fun additionSummary(commandKey: String): QueueAddition? = state.batchReceipts.find { it.key == commandKey }?.addition
 
     /** One queue transaction; no player calls and no change of playback intent. */
-    fun addBatch(videoIds: List<String>, expectedVersion: Long, commandKey: String, requestFingerprint: String? = null, local: Boolean = false, group: QueueGroup? = null, titles: Map<String,String> = emptyMap()): BatchAddResult {
+    fun addBatch(videoIds: List<String>, expectedVersion: Long, commandKey: String, requestFingerprint: String? = null, local: Boolean = false, group: QueueGroup? = null, titles: Map<String,String> = emptyMap(), queueOnline: OnlineQueueEntry? = null): BatchAddResult {
         require(videoIds.size in 1..500 && videoIds.all { if(local) Regex("local_[0-9a-f]{32}").matches(it) else dev.siyovush.parentcast.tv.media.OnlineMediaIds.isOnline(it) })
         require(group == null || group.videoIds.containsAll(videoIds.distinct()))
         require(titles.keys.all { it in videoIds } && titles.values.all { it == cleanVideoTitle(it) })
         require(commandKey.length in 8..300)
         if (closed) return BatchAddResult.STORAGE_ERROR
         val fingerprint = requestFingerprint ?: java.security.MessageDigest.getInstance("SHA-256")
-            .digest((expectedVersion.toString() + "|" + videoIds.joinToString(",") + (if (local) "|local" else "") + "|" + group.toString() + "|" + titles.toSortedMap().toString()).toByteArray())
+            .digest((expectedVersion.toString() + "|" + videoIds.joinToString(",") + (if (local) "|local" else "") + "|" + group.toString() + "|" + titles.toSortedMap().toString() + (queueOnline?.let {"|$it"} ?: "")).toByteArray())
             .joinToString("") { "%02x".format(it) }
         val now = System.currentTimeMillis()
         val receipts = state.batchReceipts.filter { now - it.createdAtMs <= 86_400_000L }
@@ -145,6 +145,9 @@ class PlaybackCoordinator(
         val allItems = (state.items + items).map { item -> titles[item.videoId]?.let { item.copy(title = it) } ?: item }
         val previousGroup=group?.let { incoming -> state.groups.find { it.id==incoming.id } }
         val incomingGroup=group?.let { incoming -> previousGroup?.let { old -> incoming.copy(favorite=old.favorite,coverImageId=old.coverImageId,coverVideoId=old.coverVideoId?.takeIf { it in incoming.videoIds }) } ?: incoming }
+        if (queueOnline != null && previousGroup != null && previousGroup.id == state.activeGroupId && previousGroup != incomingGroup) {
+            throw ProgrammeConflict("CURRENT_VIDEO_IN_USE")
+        }
         val groups = if (incomingGroup == null) state.groups else if(previousGroup!=null) state.groups.map { if(it.id == incomingGroup.id) incomingGroup else it } else state.groups + incomingGroup
         if (groups.size > 100) return BatchAddResult.RECEIPT_LIMIT
         val addition = QueueAddition(items.size, videoIds.size - items.size, group?.id)
@@ -156,6 +159,10 @@ class PlaybackCoordinator(
             version = state.version + if (changed) 1 else 0,
             batchReceipts = receipts + BatchReceipt(commandKey, fingerprint, now, addition),
         )
+        if (queueOnline != null) {
+            val queued = updated.enqueueOnline(queueOnline)
+            updated = queued.copy(version = queued.version + if (!changed && queued.onlineQueue != updated.onlineQueue) 1 else 0)
+        }
         try {
             updated = commitState(updated)
         } catch (_: Exception) {
@@ -198,7 +205,9 @@ class PlaybackCoordinator(
     private fun commitState(next: QueueState, label: String = "Изменение программы", undoable: Boolean = true): QueueState {
         val before=committedState.structure()
         val after=next.structure()
-        val updated=if(undoable && before!=after)next.copy(undo=ProgrammeUndo("u_"+UUID.randomUUID().toString().replace("-",""),label,before,after.fingerprint())) else next
+        val retained = next.upcomingOnline()
+        val normalized = if (retained == next.onlineQueue) next else next.copy(onlineQueue = retained)
+        val updated=if(undoable && before!=after)normalized.copy(undo=ProgrammeUndo("u_"+UUID.randomUUID().toString().replace("-",""),label,before,after.fingerprint())) else normalized
         store.write(updated)
         committedState=updated
         return updated
@@ -339,7 +348,7 @@ class PlaybackCoordinator(
         val now=System.currentTimeMillis();val receipts=state.batchReceipts.filter { now-it.createdAtMs<=86_400_000 }
         if(receipts.size>=1000)return BatchAddResult.RECEIPT_LIMIT
         var updated=captureProgress(state).copy(currentIndex=index,activeGroupId=groupId,positionMs=positionMs,intent=if(play)PlaybackIntent.PLAY else PlaybackIntent.STOP,
-            onlineGroupId=groupId.takeIf { onlinePlaylist },
+            onlineGroupId=groupId.takeIf { onlinePlaylist },activeOnlineEntry=null,
             finished=false,playNext=null,version=state.version+1,batchReceipts=receipts+BatchReceipt(key,fingerprint,now))
         try {updated = commitState(updated)} catch (_:Exception){return BatchAddResult.STORAGE_ERROR}
         state=updated;invalidateRequest();currentTitle="";diagnostics="";error=null;refreshAttempted=false;status=PlaybackStatus.STOPPED;emit()
@@ -640,13 +649,13 @@ class PlaybackCoordinator(
     }
 
     private fun isOnlinePlayback(item: QueueItem): Boolean =
-        !item.local && (state.onlinePlaylistActive || onlinePlayback(item.videoId))
+        !item.local && (state.onlinePlaybackRequested || onlinePlayback(item.videoId))
 
     private fun prepareCurrent(preserveRefreshAttempt: Boolean = false) {
         val current = state.currentItem ?: return
         val selectedSource = when {
             current.local -> localSource
-            state.onlinePlaylistActive -> onlinePlaylistSource
+            state.onlinePlaybackRequested -> onlinePlaylistSource
             else -> source
         }
         if (!authorizationGate() && currentNeedsYouTubeSession()) {

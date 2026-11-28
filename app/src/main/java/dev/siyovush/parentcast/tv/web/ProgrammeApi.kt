@@ -29,6 +29,9 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
             .put("playNextVideoId",s.playNext?.takeUnless { it.inFlight }?.videoId ?: JSONObject.NULL)
             .put("nextVideoId",next?.currentItem?.videoId ?: JSONObject.NULL)
             .put("nextGroupId",next?.activeGroupId ?: JSONObject.NULL)
+            .put("nextOnline", next?.onlinePlaybackRequested == true && next.currentItem?.local == false)
+            .put("onlineQueue", JSONArray(s.upcomingOnline().map(ProgrammeCodec::onlineEntry)))
+            .put("onlineSingle", s.onlineSingleActive)
             .put("stopAfterCurrent",s.stopAfterCurrent)
             .put("repeatMode",s.repeatMode.name)
             .put("onlinePlaylist",s.onlinePlaylistActive)
@@ -49,6 +52,7 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "MEMBERSHIP" -> setOf("videoIds","fromGroupId","toGroupId","mode")
                 "FAVORITE_VIDEO" -> setOf("videoId","value")
                 "PLAY_NEXT" -> setOf("videoId")
+                "QUEUE_ONLINE","REMOVE_ONLINE" -> setOf("videoId","groupId")
                 "STOP_AFTER_CURRENT" -> setOf("value")
                 "SET_REPEAT" -> setOf("mode")
                 "BOOKMARK_ADD" -> setOf("videoId","name","positionMs")
@@ -71,6 +75,10 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "REMOVE_VIDEOS" -> ProgrammeCommand.RemoveVideos(strings(json,"videoIds",500))
                 "FAVORITE_VIDEO" -> ProgrammeCommand.Favorite(text(json,"videoId",100),bool(json,"value"))
                 "PLAY_NEXT" -> ProgrammeCommand.PlayNext(optionalText(json,"videoId",100))
+                "QUEUE_ONLINE","REMOVE_ONLINE" -> {
+                    val entry = OnlineQueueEntry(optionalText(json, "videoId", 100), optionalText(json, "groupId", 40))
+                    if (action == "QUEUE_ONLINE") ProgrammeCommand.EnqueueOnline(entry) else ProgrammeCommand.RemoveOnline(entry)
+                }
                 "STOP_AFTER_CURRENT" -> ProgrammeCommand.StopAfter(bool(json,"value"))
                 "SET_REPEAT" -> ProgrammeCommand.Repeat(RepeatMode.valueOf(text(json,"mode",10)))
                 "BOOKMARK_ADD" -> ProgrammeCommand.AddBookmark(text(json,"videoId",100),text(json,"name",100),long(json,"positionMs"))

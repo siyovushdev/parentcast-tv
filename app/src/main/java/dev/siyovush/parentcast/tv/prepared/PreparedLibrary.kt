@@ -90,14 +90,21 @@ internal class PreparedLibrary(
         queueReferences = queue.items.map { it.videoId }.toSet()
         val target = snapshot().targetGroupId?.let { id -> queue.groups.find { it.id == id } }
         if (snapshot().targetGroupId != null && target == null) { update { it.copy(targetGroupId = null) }; persistLater() }
-        // Watching a playlist online does not enroll its videos in the download plan.
-        if (queue.onlinePlaylistActive || (queue.onlineGroupId != null && queue.playNext?.inFlight == true)) return
-        val selected = if(snapshot().explicitSelection) snapshot().plan else target?.videoIds ?: queue.remainingItems().map { it.videoId }
+        // Online playback does not enroll its videos in the download plan.
+        if (queue.onlinePlaybackRequested || (queue.onlineGroupId != null && queue.playNext?.inFlight == true)) return
+        val preparation = snapshot()
+        val selected = if(preparation.explicitSelection) preparation.plan else target?.videoIds ?: queue.remainingItems().map { it.videoId }
         val urgent = if(queue.intent == dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY) {
             if(queue.activeGroup != null) queue.remainingItems().map { it.videoId } else listOfNotNull(queue.currentItem?.videoId)
         } else emptyList()
         val online = queue.items.filterNot { it.local }.map { it.videoId }.toSet()
-        schedule(((if(snapshot().explicitSelection) urgent.filter { it in selected } else urgent) + selected).distinct().filter { it in online })
+        val onlineOnly = if (preparation.explicitSelection || target != null) emptySet() else {
+            queue.upcomingOnline().flatMap { entry ->
+                entry.videoId?.let(::listOf) ?: queue.groups.find { it.id == entry.groupId }?.videoIds.orEmpty()
+            }.toSet() - preparation.plan.toSet() - setOfNotNull(queue.currentItem?.videoId)
+        }
+        val prioritized = if (preparation.explicitSelection) urgent.filter { it in selected } else urgent
+        schedule((prioritized + selected).distinct().filter { it in online && it !in onlineOnly })
     }
     private fun firstUnprepared(s: PreparationState) = s.plan.firstOrNull { id -> s.entries[id]?.let {
         !it.local && it.status in setOf(PreparationStatus.WAITING,PreparationStatus.RETRY_WAIT,PreparationStatus.DOWNLOADING)

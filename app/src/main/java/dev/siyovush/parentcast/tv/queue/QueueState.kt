@@ -45,6 +45,8 @@ data class QueueState(
     val undo: ProgrammeUndo? = null,
     val onlineGroupId: String? = null,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val onlineQueue: List<OnlineQueueEntry> = emptyList(),
+    val activeOnlineEntry: OnlineQueueEntry? = null,
 ) {
     init {
         require(items.map(QueueItem::queueItemId).distinct().size == items.size)
@@ -63,6 +65,7 @@ data class QueueState(
         require(progress.size <= 10_000 && progress.keys.all(::validProgrammeVideoId))
         require(favorites.size <= 10_000 && favorites.all(::validProgrammeVideoId))
         require(playNext == null || playNext.videoId in ids)
+        require(onlineQueue.size <= 100 && onlineQueue.distinct().size == onlineQueue.size)
         require(childScreen.groupIds.all { id -> groups.any { it.id == id } })
     }
 
@@ -74,6 +77,26 @@ data class QueueState(
 
     val activeGroup: QueueGroup? get() = groups.find { it.id == activeGroupId }
     val onlinePlaylistActive: Boolean get() = activeGroupId != null && activeGroupId == onlineGroupId
+    val onlineSingleActive: Boolean get() = activeOnlineEntry?.videoId?.let { it == currentItem?.videoId } == true
+    val onlinePlaybackRequested: Boolean get() = onlinePlaylistActive || onlineSingleActive
+
+    fun onlineEntryVideo(entry: OnlineQueueEntry): QueueItem? {
+        val single = entry.videoId
+        if (single != null) return items.find { it.videoId == single && !it.local }
+        val group = groups.find { it.id == entry.groupId } ?: return null
+        if (group.videoIds.none(dev.siyovush.parentcast.tv.media.OnlineMediaIds::isOnline)) return null
+        return items.find { it.videoId == group.videoIds.first() }
+    }
+
+    fun upcomingOnline(): List<OnlineQueueEntry> = onlineQueue.filter { onlineEntryVideo(it) != null }
+
+    fun enqueueOnline(entry: OnlineQueueEntry): QueueState {
+        require(onlineEntryVideo(entry) != null)
+        val pending = upcomingOnline()
+        if (entry in pending) return this
+        if (pending.size >= 100) throw ProgrammeConflict("ONLINE_QUEUE_FULL")
+        return copy(onlineQueue = pending + entry)
+    }
     fun remainingItems(): List<QueueItem> {
         val group = activeGroup ?: return items.drop(currentIndex.coerceAtLeast(0))
         val ids = group.videoIds.drop(group.videoIds.indexOf(currentItem?.videoId).coerceAtLeast(0))
@@ -95,14 +118,14 @@ data class QueueState(
 
     fun playNow(item: QueueItem): QueueState {
         val existing = items.indexOfFirst { it.videoId == item.videoId }
-        if (existing >= 0) return copy(currentIndex = existing, positionMs = 0, activeGroupId = null, onlineGroupId = null, playNext = null,
+        if (existing >= 0) return copy(currentIndex = existing, positionMs = 0, activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null,
             intent = PlaybackIntent.PLAY, finished = false)
         if (items.isEmpty()) {
-            return copy(items = listOf(item), currentIndex = 0, positionMs = 0, intent = PlaybackIntent.PLAY, finished = false, activeGroupId = null, onlineGroupId = null, playNext = null)
+            return copy(items = listOf(item), currentIndex = 0, positionMs = 0, intent = PlaybackIntent.PLAY, finished = false, activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null)
         }
         if (finished) {
             return copy(
-                items = items + item, activeGroupId = null, onlineGroupId = null, playNext = null,
+                items = items + item, activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null,
                 currentIndex = items.size,
                 positionMs = 0,
                 intent = PlaybackIntent.PLAY,
@@ -110,7 +133,7 @@ data class QueueState(
             )
         }
         return copy(
-            items = items.take(currentIndex + 1) + item + items.drop(currentIndex + 1), activeGroupId = null, onlineGroupId = null, playNext = null,
+            items = items.take(currentIndex + 1) + item + items.drop(currentIndex + 1), activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null,
             currentIndex = currentIndex + 1,
             positionMs = 0,
             intent = PlaybackIntent.PLAY,
@@ -120,6 +143,8 @@ data class QueueState(
 
     fun play(): QueueState {
         if (items.isEmpty()) return this
+        if (finished) queuedOnlineSuccessor()?.let { return it.copy(intent = PlaybackIntent.PLAY) }
+        if (finished && onlineSingleActive) return copy(positionMs = 0, finished = false, intent = PlaybackIntent.PLAY)
         if (finished && activeGroup != null) return copy(currentIndex = items.indexOfFirst { it.videoId == activeGroup!!.videoIds.first() },
             positionMs = 0, intent = PlaybackIntent.PLAY, finished = false)
         if (finished && currentIndex < items.lastIndex) {
@@ -146,19 +171,37 @@ data class QueueState(
     fun stop(): QueueState = copy(intent = PlaybackIntent.STOP)
 
     fun afterCompletion(): QueueState {
-        if (stopAfterCurrent || intent != PlaybackIntent.PLAY) return next()
+        if (stopAfterCurrent && upcomingOnline().isNotEmpty())
+            return copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
+        if (stopAfterCurrent || intent != PlaybackIntent.PLAY) return nextIgnoringOnlineQueue(false)
+        queuedOnlineSuccessor()?.let { return it }
         // An explicitly queued next video takes precedence over repeating this item.
         if (repeatMode == RepeatMode.ONE && playNext == null) return copy(positionMs = 0, finished = false)
-        return next(repeatPlaylist = repeatMode == RepeatMode.PLAYLIST)
+        return nextIgnoringOnlineQueue(repeatPlaylist = repeatMode == RepeatMode.PLAYLIST)
     }
 
-    fun next(): QueueState = next(repeatPlaylist = false)
+    fun next(): QueueState = queuedOnlineSuccessor() ?: nextIgnoringOnlineQueue(false)
 
-    private fun next(repeatPlaylist: Boolean): QueueState {
+    private fun queuedOnlineSuccessor(): QueueState? {
+        if (playNext != null) return null
+        val pending = upcomingOnline()
+        val target = pending.firstOrNull() ?: return null
+        // A scheduled playlist is one queue entry. Play all its remaining clips before advancing.
+        if (activeGroupId != null && activeOnlineEntry?.groupId == activeGroupId) {
+            val nextInGroup = nextIgnoringOnlineQueue(false)
+            if (!nextInGroup.finished) return nextInGroup
+        }
+        val item = checkNotNull(onlineEntryVideo(target))
+        return copy(currentIndex = items.indexOf(item), activeGroupId = target.groupId,
+            onlineGroupId = target.groupId, positionMs = 0, finished = false,
+            onlineQueue = pending.drop(1), activeOnlineEntry = target)
+    }
+
+    private fun nextIgnoringOnlineQueue(repeatPlaylist: Boolean): QueueState {
         if (items.isEmpty()) return this
         playNext?.let { queued ->
             if (!queued.inFlight) {
-                val ordinary = copy(playNext = null).next(repeatPlaylist)
+                val ordinary = copy(playNext = null).nextIgnoringOnlineQueue(repeatPlaylist)
                 return copy(currentIndex = items.indexOfFirst { it.videoId == queued.videoId }, activeGroupId = null,
                     positionMs = 0, finished = false,
                     playNext = queued.copy(inFlight = true, returnVideoId = ordinary.currentItem?.videoId?.takeUnless { ordinary.finished }, returnGroupId = ordinary.activeGroupId))
@@ -175,6 +218,7 @@ data class QueueState(
             return if (nextId == null) copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
                 else copy(currentIndex = items.indexOfFirst { it.videoId == nextId }, positionMs = 0, finished = false)
         }
+        if (onlineSingleActive) return copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
         if (currentIndex < items.lastIndex) {
             return copy(
                 currentIndex = currentIndex + 1,

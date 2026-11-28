@@ -76,6 +76,19 @@ class OnlinePlaylistRepeatTest {
         assertEquals(5, requests.size)
         assertEquals(stored.items, store.snapshot.items)
         assertEquals(stored.groups, store.snapshot.groups)
+
+        val selected = coordinator.currentSnapshot().queueState
+        assertEquals(BatchAddResult.APPLIED, coordinator.selectQueued(first.queueItemId, selected.version, 0, true, "again", "again", group.id, onlinePlaylist = true))
+        runCurrent()
+        val generation = coordinator.currentSnapshot().generation
+        val queueEntry = OnlineQueueEntry(videoId = outside.videoId)
+        assertEquals(BatchAddResult.APPLIED, coordinator.programmeCommand(ProgrammeCommand.EnqueueOnline(queueEntry), store.snapshot.version, "enqueue-online", "enqueue-online"))
+        assertEquals(generation, coordinator.currentSnapshot().generation)
+        assertEquals(first.videoId, requests.last())
+        finish()
+        assertTrue(coordinator.currentSnapshot().queueState.onlineSingleActive)
+        assertEquals(outside.videoId to 0L, prepared.last())
+        assertTrue(store.snapshot.onlineQueue.isEmpty())
         coordinator.close()
     }
 
@@ -95,5 +108,41 @@ class OnlinePlaylistRepeatTest {
         val next = QueueSnapshotCodec.decode(QueueSnapshotCodec.encode(queued)).afterCompletion()
         assertEquals(second, next.currentItem)
         assertTrue(next.onlinePlaylistActive)
+    }
+
+    @Test fun queuedOnlineVideosAndPlaylistsAdvanceInOrderWithStopAndRepeat() {
+        val clip = OnlineQueueEntry(videoId = outside.videoId)
+        val playlist = OnlineQueueEntry(groupId = group.id)
+        val last = QueueItem("last", "video000004")
+        val lastClip = OnlineQueueEntry(videoId = last.videoId)
+        val watching = stored.copy(items = stored.items + last, activeGroupId = group.id, onlineGroupId = group.id,
+            intent = PlaybackIntent.PLAY, repeatMode = RepeatMode.ONE, positionMs = 5000)
+        val queued = watching.enqueueOnline(clip).enqueueOnline(playlist).enqueueOnline(lastClip)
+        assertEquals(listOf(clip, playlist, lastClip), queued.onlineQueue)
+        assertEquals(queued, queued.enqueueOnline(playlist))
+        assertEquals(watching, queued.copy(onlineQueue = emptyList()))
+        assertEquals(queued, QueueSnapshotCodec.decode(QueueSnapshotCodec.encode(queued)))
+        assertEquals(listOf(playlist, lastClip), queued.applyProgramme(ProgrammeCommand.RemoveOnline(clip)).onlineQueue)
+
+        val stopped = queued.copy(stopAfterCurrent = true).afterCompletion()
+        assertTrue(stopped.finished)
+        assertEquals(PlaybackIntent.STOP, stopped.intent)
+        assertEquals(queued.onlineQueue, stopped.onlineQueue)
+        assertEquals(queued.afterCompletion(), stopped.copy(stopAfterCurrent = false).play())
+
+        val single = queued.afterCompletion()
+        assertEquals(outside, single.currentItem)
+        assertTrue(single.onlineSingleActive)
+        val groupFirst = single.afterCompletion()
+        assertEquals(second, groupFirst.currentItem)
+        assertTrue(groupFirst.onlinePlaylistActive)
+        val groupLast = groupFirst.afterCompletion()
+        assertEquals(first, groupLast.currentItem)
+        val finalVideo = groupLast.afterCompletion()
+        assertEquals(last, finalVideo.currentItem)
+        assertEquals(lastClip, finalVideo.activeOnlineEntry)
+        assertTrue(finalVideo.onlineQueue.isEmpty())
+        assertEquals(finalVideo, finalVideo.afterCompletion())
+        assertTrue(finalVideo.copy(repeatMode = RepeatMode.OFF).afterCompletion().finished)
     }
 }

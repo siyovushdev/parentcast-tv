@@ -17,6 +17,13 @@ data class VideoProgress(val positionMs: Long = 0, val durationMs: Long = 0,
 data class NextVideo(val videoId: String, val inFlight: Boolean = false, val returnVideoId: String? = null, val returnGroupId: String? = null) {
     init { require(validProgrammeVideoId(videoId)); require(returnVideoId == null || validProgrammeVideoId(returnVideoId)) }
 }
+data class OnlineQueueEntry(val videoId: String? = null, val groupId: String? = null) {
+    init {
+        require((videoId == null) != (groupId == null))
+        require(videoId == null || OnlineMediaIds.isOnline(videoId))
+        require(groupId == null || groupId.matches(Regex("g_[0-9a-f]{32}")))
+    }
+}
 data class ChildScreen(val enabled: Boolean = false, val groupIds: List<String> = emptyList()) {
     init { require(groupIds.size <= 100 && groupIds.distinct().size == groupIds.size && groupIds.all { it.matches(Regex("g_[0-9a-f]{32}")) }) }
 }
