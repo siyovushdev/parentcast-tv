@@ -8,6 +8,7 @@ import android.os.IBinder
 import dev.siyovush.parentcast.tv.R
 import dev.siyovush.parentcast.tv.playback.CoordinatorSnapshot
 import dev.siyovush.parentcast.tv.queue.PlaybackIntent
+import dev.siyovush.parentcast.tv.ui.MainActivity
 
 class ParentCastService : Service() {
     internal inner class LocalBinder : Binder() { val runtime get() = this@ParentCastService.runtime }
@@ -18,11 +19,11 @@ class ParentCastService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("parent-control", "Домашний пульт ParentCast", NotificationManager.IMPORTANCE_LOW))
         publish(null)
-        runtime = ParentCastRuntime(this, ::publish)
+        runtime = ParentCastRuntime(this, ::publish, MainActivity::openStockLauncherFromWeb)
     }
     private fun publish(snapshot: CoordinatorSnapshot?) {
         val open = PendingIntent.getActivity(this, 0,
-            Intent(this, dev.siyovush.parentcast.tv.ui.MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val playing = snapshot?.queueState?.intent == PlaybackIntent.PLAY
         val notification = Notification.Builder(this, "parent-control").setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("ParentCast TV").setContentText(if (playing) "Программа воспроизводится · домашний пульт включён" else "Домашний пульт включён")

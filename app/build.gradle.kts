@@ -11,8 +11,8 @@ android {
         applicationId = "dev.siyovush.parentcast.tv"
         minSdk = 33
         targetSdk = 35
-        versionCode = 36
-        versionName = "0.1.0-tv-batch-approval-beta"
+        versionCode = 37
+        versionName = "0.1.0-home-launcher-beta"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

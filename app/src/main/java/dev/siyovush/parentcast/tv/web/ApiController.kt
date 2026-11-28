@@ -1,5 +1,6 @@
 package dev.siyovush.parentcast.tv.web
 
+import dev.siyovush.parentcast.tv.kiosk.ModeResult
 import dev.siyovush.parentcast.tv.playback.CoordinatorSnapshot
 import dev.siyovush.parentcast.tv.playback.PlaybackCoordinator
 import dev.siyovush.parentcast.tv.queue.IdempotencyStore
@@ -9,6 +10,7 @@ import org.json.JSONObject
 import dev.siyovush.parentcast.tv.prepared.StorageAvailability
 
 internal const val M3U_PREVIEW_BODY_LIMIT = 6 * 256 * 1024 + 64 * 1024
+private const val OPEN_LAUNCHER_PATH = "/api/device/open-launcher"
 
 internal fun requestBodyLimit(path: String): Int = when (path) {
     "/api/iptv/import/m3u-preview" -> M3U_PREVIEW_BODY_LIMIT
@@ -54,6 +56,8 @@ internal class ApiController(
     private val iptv: IptvApi? = null,
     private val iptvImport: IptvImportApi? = null,
     private val volume: ((Int?) -> Int)? = null,
+    private val openStockLauncher: (() -> ModeResult?)? = null,
+    private val launcherCommandStore: IdempotencyStore = idempotencyStore,
 ) {
     private class CommandLock(var users:Int=0)
     private val commandLocks=mutableMapOf<String,CommandLock>()
@@ -236,6 +240,16 @@ internal class ApiController(
                     else -> 200 to JSONObject().put("volumePercent", dispatcher.call { control(percent) }).toString()
                 }
             }
+            OPEN_LAUNCHER_PATH -> mutation(request, device) { json ->
+                val launch = openStockLauncher
+                if (launch == null) return@mutation 404 to error("NOT_FOUND")
+                if (json.length() != 1) return@mutation badRequest()
+                val result = dispatcher.call(launch)
+                    ?: return@mutation 409 to error("OPEN_PLAYER_ON_TV")
+                val body = JSONObject().put("message", result.message)
+                if (result.success) 200 to body.toString()
+                else 409 to body.put("error", "STOCK_LAUNCHER_UNAVAILABLE").toString()
+            }
             "/api/queue/delete" -> mutation(request, device) { json -> deletePending(json) }
             "/api/queue/move" -> mutation(request, device) { json -> movePending(json) }
             "/api/queue/select" -> mutation(request, device) { json ->
@@ -330,9 +344,10 @@ internal class ApiController(
     }
 
     private fun mutateLocked(request:ApiRequest,json:JSONObject,storageKey:String,action:(JSONObject)->Pair<Int,String>):ApiResponse {
-        val fingerprint = if (online?.handles(request.path)==true || playlists?.handles(request.path) == true || localMedia?.handles(request.path)==true || request.path.startsWith("/api/iptv/") || request.path in setOf("/api/queue/add", "/api/playback/volume", "/api/prepared", "/api/storage", "/api/programme", "/api/covers/frame", "/api/queue/clear-all", "/api/queue/reorder", "/api/queue/select", "/api/queue/group-order", "/api/queue/group-remove")) requestFingerprint(json) else null
+        val responseStore = if (request.path == OPEN_LAUNCHER_PATH) launcherCommandStore else idempotencyStore
+        val fingerprint = if (online?.handles(request.path)==true || playlists?.handles(request.path) == true || localMedia?.handles(request.path)==true || request.path.startsWith("/api/iptv/") || request.path in setOf("/api/queue/add", "/api/playback/volume", OPEN_LAUNCHER_PATH, "/api/prepared", "/api/storage", "/api/programme", "/api/covers/frame", "/api/queue/clear-all", "/api/queue/reorder", "/api/queue/select", "/api/queue/group-order", "/api/queue/group-remove")) requestFingerprint(json) else null
         val previewPath = request.path in setOf("/api/iptv/import/org-preview", "/api/iptv/import/manual-preview", "/api/iptv/import/m3u-preview")
-        idempotencyStore.get(storageKey)?.let {
+        responseStore.get(storageKey)?.let {
             val legacyAdd = request.path == "/api/queue/add" && it.requestFingerprint == null
             if (fingerprint != null && !legacyAdd && it.requestFingerprint != fingerprint) return ApiResponse(409, error("IDEMPOTENCY_KEY_REUSED"))
             if (previewPath && it.code == 200) {
@@ -356,7 +371,7 @@ internal class ApiController(
                 } else {
                     result.second
                 }
-                idempotencyStore.put(storageKey, StoredResponse(result.first, storedBody, System.currentTimeMillis(), fingerprint))
+                responseStore.put(storageKey, StoredResponse(result.first, storedBody, System.currentTimeMillis(), fingerprint))
             } catch (_: Exception) {
                 return ApiResponse(503, error("COMMAND_STORAGE_ERROR"))
             }

@@ -102,6 +102,18 @@ internal class DeviceModeEngine(
         ModeResult(true, "Lock Task выключен.")
     }
 
+    fun openOriginalLauncher(): ModeResult = operation {
+        val original = store.originalLauncher
+        if (original == null || !recoveryAvailable()) {
+            return@operation ModeResult(false, "Штатный лаунчер не найден. Проверьте настройки HOME в родительском меню на ТВ.")
+        }
+        if (platform.lockTaskMode() != ManagedLockTaskMode.NONE) {
+            return@operation ModeResult(false, "Сначала завершите защищённый режим в родительском меню на ТВ.")
+        }
+        platform.launchHome(original)
+        ModeResult(true, "Открываем штатный лаунчер. Чтобы вернуться, откройте ParentCast на ТВ.")
+    }
+
     /** Caller must clear its persisted child-mode flag before calling this method. */
     fun restoreOriginalLauncher(): ModeResult = operation {
         val original = store.originalLauncher
