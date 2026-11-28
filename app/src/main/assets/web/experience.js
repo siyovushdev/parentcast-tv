@@ -75,7 +75,7 @@ function openImportOrder(){
 }
 function openOnlineQueueOrder(){
     const pending=programmeData()?.onlineQueue || [];
-    if(pending.length<2 || experienceBusy || state.live)return;
+    if(pending.length<2 || experienceBusy)return;
     const entries=new Map(pending.map(entry=>[entry.groupId || entry.videoId,entry]));
     openOrderEditor({kind:"online",title:"Порядок онлайн-очереди",ids:[...entries.keys()],entries,version:state.queueVersion});
 }
@@ -221,7 +221,7 @@ function renderOnlineQueue(programme) {
     const box=byId("onlineQueue"), list=byId("onlineQueueItems");
     if (!box || !list) return;
     const queued=programme?.onlineQueue || [];
-    box.hidden=!queued.length || !!state.live;
+    box.hidden=!queued.length;
     const edit=byId("editOnlineQueueOrder");
     edit.hidden=queued.length<2;edit.disabled=experienceBusy;
     const rows=queued.map(entry=>onlineQueueRow(entry,programme));

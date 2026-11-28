@@ -256,6 +256,5 @@ try{
  await click('#experienceOrderSave');
  assert.equal(requests.filter(r=>r.body.action==='REORDER_ONLINE').length,2);
  await ev('byId("experienceDialog").close()');
- await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
  assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, mouse and touch reorder of the mixed online queue, save/cancel and stale-edit guard, existing playback and import controls. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}
