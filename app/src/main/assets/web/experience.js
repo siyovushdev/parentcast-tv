@@ -73,7 +73,17 @@ function openImportOrder(){
     if(!indices.length){byId("playlistMessage").textContent="Сначала отметьте видео для программы.";return;}
     openOrderEditor({kind:"import",title:"Порядок выбранных видео",ids:indices,previewId:preview.previewId});
 }
+function openOnlineQueueOrder(){
+    const pending=programmeData()?.onlineQueue || [];
+    if(pending.length<2 || experienceBusy || state.live)return;
+    const entries=new Map(pending.map(entry=>[entry.groupId || entry.videoId,entry]));
+    openOrderEditor({kind:"online",title:"Порядок онлайн-очереди",ids:[...entries.keys()],entries,version:state.queueVersion});
+}
 function orderItem(id,editor=programmeEditor){
+    if(editor.kind==="online"){
+        const {title,group}=onlineQueueRow(editor.entries.get(id),programmeData());
+        return {title,meta:group?"Плейлист":"Видео"};
+    }
     if(editor.kind==="groups"){const group=programmeData()?.groups.find(g=>g.id===id);return {title:group?.name||id,videoId:group?.coverVideoId||group?.videoIds[0],meta:`${group?.videoIds.length||0} видео`};}
     const item=editor.kind==="import"?preview?.entries.find(e=>e.index===id):programmeItem(id);
     return {title:item?.title||"Название ещё не получено",videoId:item?.videoId,meta:formatDuration(item?.durationSeconds),ready:item?videoReady(item):false};
@@ -83,9 +93,13 @@ function openOrderEditor(spec){
     const ui=experienceDialog(spec.title);ui.dialog.classList.add("order-dialog");
     const editor=programmeEditor={...spec,ids:spec.ids.slice(),original:spec.ids.slice(),undo:[],ui,rows:new Map(),drag:null,busy:false};
     const tip=exNode("p","muted small","Перетаскивайте за ⠿. На клавиатуре: ↑ ↓, Home и End. Порядок просмотра изменится только после сохранения.");
-    const toolbar=exNode("div","editor-toolbar"),sort=exNode("select");sort.id="experienceOrderSort";sort.setAttribute("aria-label","Сортировка списка");
-    for(const [value,name] of [["source","Исходный порядок"],["episode","По номеру серии"],["title","По названию А–Я"],["reverse","Обратный порядок"],...(spec.kind==="import"||spec.kind==="groups"?[]:[["ready","Сначала скачанные"]])]){const option=exNode("option","",name);option.value=value;sort.append(option);}
-    toolbar.append(sort,exButton("Применить сортировку",()=>sortExperienceOrder(sort.value)),exButton("Отменить перестановку",()=>undoEditor()));toolbar.lastChild.id="experienceOrderUndo";
+    const toolbar=exNode("div","editor-toolbar");
+    if(spec.kind!=="online"){
+        const sort=exNode("select");sort.id="experienceOrderSort";sort.setAttribute("aria-label","Сортировка списка");
+        for(const [value,name] of [["source","Исходный порядок"],["episode","По номеру серии"],["title","По названию А–Я"],["reverse","Обратный порядок"],...(spec.kind==="import"||spec.kind==="groups"?[]:[["ready","Сначала скачанные"]])]){const option=exNode("option","",name);option.value=value;sort.append(option);}
+        toolbar.append(sort,exButton("Применить сортировку",()=>sortExperienceOrder(sort.value)));
+    }
+    const undo=exButton("Отменить перестановку",()=>undoEditor());undo.id="experienceOrderUndo";toolbar.append(undo);
     const list=exNode("div","order-list");list.id="experienceOrderList";list.setAttribute("aria-label","Предпросмотр порядка");
     const next=exNode("p","notice small");next.id="experienceOrderNext";ui.body.append(tip,toolbar,next,list);
     const save=exButton(spec.kind==="import"?"Применить к предпросмотру":"Сохранить порядок",saveExperienceOrder,"");save.id="experienceOrderSave";
@@ -116,8 +130,12 @@ function paintEditor(){
     if(e.drag&&!e.drag.handle.hasPointerCapture(e.drag.pointerId))e.drag.handle.setPointerCapture(e.drag.pointerId);
     const stale=editorStale();e.ui.message.textContent=stale?"Программа изменилась. Ваш черновик сохранён на экране; закройте редактор и откройте свежий список.":`${e.ids.length} элементов · изменения ещё не сохранены`;
     byId("experienceOrderSave").disabled=stale||e.busy;byId("experienceOrderUndo").disabled=!e.undo.length||stale||e.busy;
-    const currentId=state.items[state.currentIndex]?.videoId,index=e.ids.indexOf(currentId);const nextId=index>=0?e.ids[index+1]:e.ids[0];
-    byId("experienceOrderNext").textContent=(index>=0?"После текущего: ":"Первым будет: ")+(nextId!==undefined?orderItem(nextId).title:"остановка в конце плейлиста");
+    if(e.kind==="online"){
+        byId("experienceOrderNext").textContent="Первым в очереди будет «"+orderItem(e.ids[0]).title+"»";
+    }else{
+        const currentId=state.items[state.currentIndex]?.videoId,index=e.ids.indexOf(currentId);const nextId=index>=0?e.ids[index+1]:e.ids[0];
+        byId("experienceOrderNext").textContent=(index>=0?"После текущего: ":"Первым будет: ")+(nextId!==undefined?orderItem(nextId).title:"остановка в конце плейлиста");
+    }
 }
 function startOrderPointer(event,id,handle){const e=programmeEditor;if(!e||editorStale()||e.busy||event.button!==0)return;event.preventDefault();e.drag={id,pointerId:event.pointerId,handle,original:e.ids.slice(),y:event.clientY,raf:null};handle.setPointerCapture(event.pointerId);e.rows.get(id).classList.add("dragging");const scroll=()=>{if(!programmeEditor?.drag)return;const body=e.ui.body,rect=body.getBoundingClientRect(),y=e.drag.y;const speed=y<rect.top+65?-12:y>rect.bottom-65?12:0;if(speed){body.scrollTop+=speed;reorderAtPoint(y);}e.drag.raf=requestAnimationFrame(scroll);};e.drag.raf=requestAnimationFrame(scroll);}
 function reorderAtPoint(y){const e=programmeEditor;if(!e?.drag)return;const candidates=[...e.rows.entries()].filter(([id])=>id!==e.drag.id);let best=null,distance=Infinity;for(const [id,row] of candidates){const rect=row.getBoundingClientRect(),d=Math.abs(y-(rect.top+rect.height/2));if(d<distance){distance=d;best=id;}}if(best!==null){const rect=e.rows.get(best).getBoundingClientRect();if(y>=rect.top&&y<=rect.bottom)moveEditor(e.drag.id,e.ids.indexOf(best),false);}}
@@ -129,6 +147,7 @@ async function saveExperienceOrder(){
     const e=programmeEditor;if(!e||editorStale()||e.busy)return;e.busy=true;paintEditor();
     try{if(e.kind==="import"){const chosen=new Set(e.ids);previewOrder=e.ids.concat(previewOrder.filter(id=>!chosen.has(id)));byId("playlistOrderMode").value="manual";renderPreview();syncImportFlow();}
         else if(e.kind==="loose")await programmeCommand("REORDER_LOOSE",{videoIds:e.ids},e.version);
+        else if(e.kind==="online")await programmeCommand("REORDER_ONLINE",{entries:e.ids.map(id=>e.entries.get(id))},e.version);
         else await perform("programme-order-"+commandKey(),"/api/queue/group-order",{...(e.kind==="groups"?{groupIds:e.ids}:{groupId:e.groupId,videoIds:e.ids}),queueVersion:e.version,idempotencyKey:commandKey()});
         e.ui.dialog.close();exMessage("Порядок сохранён. Текущий просмотр продолжается.");programmeViewKey=null;renderQueue();
     }catch(error){e.ui.message.textContent=experienceError(error);}finally{e.busy=false;if(programmeEditor===e){byId("experienceOrderSave").disabled=editorStale();}}
@@ -193,15 +212,19 @@ async function enqueueOnline(entry) {
     exMessage("Добавлено в очередь онлайн.");
 }
 
+function onlineQueueRow(entry,programme) {
+    const group=programme?.groups.find(g=>g.id===entry.groupId);
+    return {entry,title:group?.name || programmeItem(entry.videoId)?.title || (entry.groupId?"Плейлист":"Видео"),group:!!entry.groupId};
+}
+
 function renderOnlineQueue(programme) {
     const box=byId("onlineQueue"), list=byId("onlineQueueItems");
     if (!box || !list) return;
     const queued=programme?.onlineQueue || [];
     box.hidden=!queued.length || !!state.live;
-    const rows=queued.map(entry=>{
-        const group=programme.groups.find(g=>g.id===entry.groupId);
-        return {entry,title:group?.name || programmeItem(entry.videoId)?.title || "Видео",group:!!group};
-    });
+    const edit=byId("editOnlineQueueOrder");
+    edit.hidden=queued.length<2;edit.disabled=experienceBusy;
+    const rows=queued.map(entry=>onlineQueueRow(entry,programme));
     const key=JSON.stringify([rows, experienceBusy]);
     if(list.dataset.key===key)return;
     list.dataset.key=key;
@@ -256,7 +279,8 @@ function initializeExperience(){
     const clearNext=exButton("Вернуть следующий по порядку",()=>programmeCommand("PLAY_NEXT",{videoId:null}));clearNext.id="clearPlayNext";clearNext.hidden=true;byId("nextVideoMeta").after(clearNext);
     const onlineQueue=exNode("details","card");onlineQueue.id="onlineQueue";onlineQueue.hidden=true;onlineQueue.open=true;
     const onlineItems=exNode("ol");onlineItems.id="onlineQueueItems";
-    onlineQueue.append(exNode("summary","","Очередь онлайн"),onlineItems);
+    const editOnlineQueue=exButton("Изменить порядок",openOnlineQueueOrder);editOnlineQueue.id="editOnlineQueueOrder";editOnlineQueue.hidden=true;
+    onlineQueue.append(exNode("summary","","Очередь онлайн"),editOnlineQueue,onlineItems);
     byId("nextVideoMeta").closest(".card").after(onlineQueue);
     const child=exNode("details","card");child.append(exNode("summary","","Детский экран на телевизоре"));const childBody=exNode("div","detail-body"),enabled=exNode("input");enabled.id="childScreenEnabled";enabled.type="checkbox";const enabledLabel=exNode("label","checkbox-label");enabledLabel.append(enabled,document.createTextNode("Показывать детям разрешённые плейлисты"));const list=exNode("div");list.id="childAllowedGroups";const note=exNode("p","small muted");note.id="childSettingsMessage";childBody.append(enabledLabel,list,note);const actions=exNode("div","controls");actions.append(exButton("Сохранить",saveChildSettings,""),exButton("Отменить",()=>{childSettingsDirty=false;childSettingsKey=null;renderChildSettings();}));childBody.append(actions);child.append(childBody);document.querySelector('[data-page-panel="settings"]').prepend(child);child.addEventListener("change",()=>{if(!childSettingsDirty)childSettingsVersion=state.queueVersion;childSettingsDirty=true;renderChildSettings();});
     const manual=exButton("Открыть редактор порядка",openImportOrder);manual.id="importOrderEditor";byId("playlistOrderHint").after(manual);

@@ -45,6 +45,15 @@ const server=http.createServer(async(req,res)=>{
   else if(body.action==='STOP_AFTER_CURRENT')p.stopAfterCurrent=body.value;
   else if(body.action==='SET_REPEAT')p.repeatMode=body.mode;
   else if(['QUEUE_ONLINE','REMOVE_ONLINE'].includes(body.action))queueOnline({videoId:body.videoId||null,groupId:body.groupId||null},body.action==='REMOVE_ONLINE');
+  else if(body.action==='REORDER_ONLINE'){
+   const entries=body.entries;
+   const keys=list=>list.map(entry=>entry.videoId||entry.groupId).sort();
+   assert.deepEqual(keys(entries),keys(p.onlineQueue));
+   p.onlineQueue=entries;
+   p.nextGroupId=entries[0].groupId;
+   p.nextVideoId=entries[0].videoId||p.groups.find(group=>group.id===p.nextGroupId).videoIds[0];
+   p.nextOnline=true;
+  }
   else if(body.action==='CHILD_SCREEN')p.childScreen={enabled:body.enabled,groupIds:body.groupIds};
   else if(body.action==='BOOKMARK_ADD')p.videos.find(v=>v.videoId===body.videoId).bookmarks.push({id:'bm1',name:body.name,positionMs:body.positionMs});
   else if(body.action==='BOOKMARK_DELETE')p.videos.find(v=>v.videoId===body.videoId).bookmarks=[];
@@ -205,6 +214,48 @@ try{
  await wait('familyPage==="remote"&&state.programme.onlineQueue.length===2');
  assert.deepEqual(state.programme.onlineQueue,[{videoId:clip.videoId,groupId:null},{videoId:null,groupId:'import-online'}]);
  assert.deepEqual([state.currentIndex,state.status,state.intent,state.playbackGeneration],beforeOnlineQueue);
+ state.status='PLAYING';state.positionMs=12300;state.programme.stopAfterCurrent=false;state.programme.playNextVideoId=null;
+ await ev('refreshState()');await wait('state.status==="PLAYING"');
+ const playingBeforeOrder=[state.currentIndex,state.positionMs,state.intent,state.status,state.playbackGeneration];
+ const beforeDrag=structuredClone(state.programme.onlineQueue);
+ const orderCoordinates=()=>ev('[...document.querySelectorAll("#experienceOrderList .order-row")].map(row=>{const r=row.querySelector(".order-handle").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})');
+ await send('Emulation.setTouchEmulationEnabled',{enabled:false});
+ await send('Emulation.setDeviceMetricsOverride',{width:1280,height:1000,deviceScaleFactor:1,mobile:false});
+ await click('#editOnlineQueueOrder');
+ assert.match(await ev('document.getElementById("experienceOrderList").textContent'),/Плейлист/);
+ const [mouseStart,mouseEnd]=await orderCoordinates();
+ await send('Input.dispatchMouseEvent',{type:'mousePressed',...mouseStart,button:'left',clickCount:1});
+ await send('Input.dispatchMouseEvent',{type:'mouseMoved',...mouseEnd,button:'left',buttons:1});
+ await send('Input.dispatchMouseEvent',{type:'mouseReleased',...mouseEnd,button:'left',clickCount:1});
+ assert.deepEqual(await ev('programmeEditor.ids'),['import-online',clip.videoId]);
+ assert.deepEqual(state.programme.onlineQueue,beforeDrag);
+ await click('#experienceOrderSave');await wait('!document.getElementById("experienceDialog").open');
+ assert.deepEqual(state.programme.onlineQueue,beforeDrag.slice().reverse());
+ await wait('state.programme.nextGroupId==="import-online"');
+ assert.match(await ev('byId("nextVideoMeta").textContent'),/Импортированная программа.*Онлайн/);
+
+ await send('Emulation.setDeviceMetricsOverride',{width:320,height:760,deviceScaleFactor:1,mobile:true});
+ await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+ await click('#editOnlineQueueOrder');
+ const [touchFrom,touchTo]=await orderCoordinates();
+ await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touchFrom]});
+ await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[touchTo]});
+ await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ assert.deepEqual(await ev('programmeEditor.ids'),[clip.videoId,'import-online']);
+ assert.equal(await ev('document.documentElement.scrollWidth'),320);
+ await click('#experienceOrderSave');await wait('!document.getElementById("experienceDialog").open');
+ assert.deepEqual(state.programme.onlineQueue,beforeDrag);
+ assert.deepEqual([state.currentIndex,state.positionMs,state.intent,state.status,state.playbackGeneration],playingBeforeOrder);
+ assert.equal(requests.filter(r=>r.body.action==='REORDER_ONLINE').length,2);
+ assert.equal(requests.filter(r=>r.path==='/api/queue/select').length,1);
+
+ await click('#editOnlineQueueOrder');await ev('moveEditor("import-online",0)');
+ state.programme.onlineQueue.shift();changed();
+ await ev('refreshState()');await wait('state.queueVersion==='+state.queueVersion);
+ assert.equal(await ev('byId("experienceOrderSave").disabled'),true);
+ await click('#experienceOrderSave');
+ assert.equal(requests.filter(r=>r.body.action==='REORDER_ONLINE').length,2);
+ await ev('byId("experienceDialog").close()');
  await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
- assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, online playlist, repeat, online queue from library and imports without interrupting playback, editor and existing programme controls. Synthetic API only.');await send('Browser.close');
+ assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, mouse and touch reorder of the mixed online queue, save/cancel and stale-edit guard, existing playback and import controls. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}

@@ -53,6 +53,7 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "FAVORITE_VIDEO" -> setOf("videoId","value")
                 "PLAY_NEXT" -> setOf("videoId")
                 "QUEUE_ONLINE","REMOVE_ONLINE" -> setOf("videoId","groupId")
+                "REORDER_ONLINE" -> setOf("entries")
                 "STOP_AFTER_CURRENT" -> setOf("value")
                 "SET_REPEAT" -> setOf("mode")
                 "BOOKMARK_ADD" -> setOf("videoId","name","positionMs")
@@ -76,8 +77,17 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "FAVORITE_VIDEO" -> ProgrammeCommand.Favorite(text(json,"videoId",100),bool(json,"value"))
                 "PLAY_NEXT" -> ProgrammeCommand.PlayNext(optionalText(json,"videoId",100))
                 "QUEUE_ONLINE","REMOVE_ONLINE" -> {
-                    val entry = OnlineQueueEntry(optionalText(json, "videoId", 100), optionalText(json, "groupId", 40))
+                    val entry = onlineEntry(json)
                     if (action == "QUEUE_ONLINE") ProgrammeCommand.EnqueueOnline(entry) else ProgrammeCommand.RemoveOnline(entry)
+                }
+                "REORDER_ONLINE" -> {
+                    val entries = json.getJSONArray("entries")
+                    require(entries.length() in 2..100)
+                    ProgrammeCommand.ReorderOnline(List(entries.length()) { index ->
+                        val entry = entries.getJSONObject(index)
+                        require(entry.keys().asSequence().all { it == "videoId" || it == "groupId" })
+                        onlineEntry(entry)
+                    })
                 }
                 "STOP_AFTER_CURRENT" -> ProgrammeCommand.StopAfter(bool(json,"value"))
                 "SET_REPEAT" -> ProgrammeCommand.Repeat(RepeatMode.valueOf(text(json,"mode",10)))
@@ -94,6 +104,8 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
     }
     private fun result(result: BatchAddResult): ApiResponse { val programme=state(); return queueAdditionResponse(result,null,JSONObject().put("programme",programme).put("queueVersion",programme.getLong("queueVersion")).toString()) }
     private fun error(code: Int,message: String) = ApiResponse(code,JSONObject().put("error",message).toString())
+    private fun onlineEntry(json: JSONObject) =
+        OnlineQueueEntry(optionalText(json, "videoId", 100), optionalText(json, "groupId", 40))
     private fun long(j: JSONObject,k: String): Long { val v=j.get(k);require(v is Int || v is Long);return (v as Number).toLong().also { require(it>=0) } }
     private fun bool(j: JSONObject,k: String) = (j.get(k) as? Boolean) ?: throw IllegalArgumentException()
     private fun text(j: JSONObject,k: String,max: Int): String = (j.get(k) as? String)?.also { require(it.isNotBlank() && it.length<=max && it.none(Character::isISOControl)) } ?: throw IllegalArgumentException()

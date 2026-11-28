@@ -63,6 +63,42 @@ class ProgrammeApiTest {
         assertEquals(409,response.code);assertEquals("CURRENT_VIDEO_IN_USE",JSONObject(response.body).getString("error"))
         assertEquals(2,store.state.items.size);c.close()
     }
+    @Test fun reorderingOnlineQueueOnlyMovesPendingEntriesAndRejectsStaleEdits() = runTest {
+        val clip = OnlineQueueEntry(videoId = b)
+        val group = QueueGroup.fixed("pending", "Плейлист", listOf(b, a), QueueGroupSource.CUSTOM)
+        val playlist = OnlineQueueEntry(groupId = group.id)
+        val initial = QueueState(items = listOf(QueueItem("a", a), QueueItem("b", b)),
+            currentIndex = 0, positionMs = 4200, intent = PlaybackIntent.PLAY, groups = listOf(group),
+            onlineQueue = listOf(clip, playlist))
+        val (api, coordinator, store) = fixture(initial)
+        val generation = coordinator.currentSnapshot().generation
+        val reorder = body("REORDER_ONLINE").put("entries", JSONArray(listOf(
+            ProgrammeCodec.onlineEntry(playlist), ProgrammeCodec.onlineEntry(clip))))
+        val duplicate = body("REORDER_ONLINE").put("entries", JSONArray(listOf(
+            ProgrammeCodec.onlineEntry(clip), ProgrammeCodec.onlineEntry(clip))))
+        assertEquals(400, api.mutate(duplicate, "invalid-online-order", "duplicate").code)
+        assertEquals(initial, store.state)
+
+        assertEquals(200, api.mutate(reorder, "valid-online-order", "reordered").code)
+        val changed = store.state
+        assertEquals(initial.copy(onlineQueue = listOf(playlist, clip), version = changed.version,
+            batchReceipts = changed.batchReceipts), changed)
+        assertEquals(generation, coordinator.currentSnapshot().generation)
+        val programme = JSONObject(api.read().body).getJSONObject("programme")
+        assertEquals(group.id, programme.getString("nextGroupId"))
+        assertEquals(b, programme.getString("nextVideoId"))
+        assertEquals(200, api.mutate(reorder, "valid-online-order", "reordered").code)
+        assertEquals(changed, store.state)
+
+        coordinator.next()
+        val advanced = store.state
+        assertEquals(group.id, advanced.activeGroupId)
+        assertEquals(listOf(clip), advanced.onlineQueue)
+        val stale = reorder.put("queueVersion", changed.version)
+        assertEquals(409, api.mutate(stale, "stale-online-order", "stale").code)
+        assertEquals(advanced, store.state)
+        coordinator.close()
+    }
     @Test fun nextPreviewUsesGroupOrderAndOneShotReturnContextWithoutMutation()=runTest {
         val (api,c,store)=fixture();val saved=store.state;val coordinatorBefore=c.currentSnapshot()
         val third="video000003"
