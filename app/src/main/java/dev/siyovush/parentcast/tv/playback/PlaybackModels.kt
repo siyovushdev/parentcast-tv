@@ -1,5 +1,7 @@
 package dev.siyovush.parentcast.tv.playback
 
+import dev.siyovush.parentcast.tv.iptv.LiveStreamSpec
+import dev.siyovush.parentcast.tv.queue.PlaybackIntent
 import dev.siyovush.parentcast.tv.queue.QueueState
 import dev.siyovush.parentcast.tv.youtube.ResolvedVideo
 
@@ -35,6 +37,11 @@ enum class PlaybackStatus {
     ERROR,
 }
 
+data class LiveSnapshot(
+    val spec: LiveStreamSpec,
+    val intent: PlaybackIntent,
+)
+
 data class CoordinatorSnapshot(
     val queueState: QueueState = QueueState.Empty,
     val status: PlaybackStatus = PlaybackStatus.IDLE,
@@ -48,6 +55,7 @@ data class CoordinatorSnapshot(
     val durationMs: Long? = null,
     val seekable: Boolean = false,
     val bufferedPositionMs: Long? = null,
+    val live: LiveSnapshot? = null,
 )
 
 enum class SeekResult { APPLIED, CONFLICT, UNAVAILABLE, STORAGE_ERROR, FAILED }
@@ -73,4 +81,9 @@ interface PlaybackPlayer {
         fun onBuffering(generation: Long) = Unit
         fun onDiagnostics(generation: Long, diagnostics: String) = Unit
     }
+}
+
+/** Live HLS stays a separate spec, never a YouTube videoId or ResolvedVideo. */
+interface LivePlaybackPlayer {
+    fun prepareLive(generation: Long, spec: LiveStreamSpec, playWhenReady: Boolean)
 }

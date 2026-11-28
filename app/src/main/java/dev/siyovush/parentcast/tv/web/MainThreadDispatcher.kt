@@ -8,9 +8,14 @@ import java.util.concurrent.TimeoutException
 
 interface CallDispatcher {
     fun <T> call(block: () -> T): T
+    fun post(block: () -> Unit) = call(block)
 }
 
 class MainThreadDispatcher(private val handler: Handler) : CallDispatcher {
+    override fun post(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else handler.post(block)
+    }
+
     override fun <T> call(block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
         val latch = CountDownLatch(1)

@@ -67,6 +67,9 @@ open class MainActivity : Activity() {
     private var childBrowseRequested = false
     private lateinit var debugRoot: View
     private lateinit var playerStatus: TextView
+    private lateinit var liveControls: View
+    private lateinit var liveTitle: TextView
+    private lateinit var livePauseResume: Button
     private lateinit var debugStatus: TextView
     private lateinit var storageWarning: TextView
     private lateinit var currentItem: TextView
@@ -152,7 +155,7 @@ open class MainActivity : Activity() {
 
 
         playerRoot = layoutInflater.inflate(R.layout.activity_player, null)
-        childLibrary = ChildLibraryView(this,::openChildGroup) { groupId, complete ->
+        childLibrary = ChildLibraryView(this,::openChildGroup,::openChildChannel) { groupId, complete ->
             val runtime=serviceRuntime
             val group=latestSnapshot.queueState.groups.find { it.id==groupId }
             if(runtime!=null && group!=null)scope.launch {
@@ -163,6 +166,12 @@ open class MainActivity : Activity() {
         (playerRoot as android.widget.FrameLayout).addView(childLibrary,android.widget.FrameLayout.LayoutParams(-1,-1))
         debugRoot = layoutInflater.inflate(R.layout.activity_debug, null)
         playerStatus = playerRoot.findViewById(R.id.playerStatus)
+        liveControls = playerRoot.findViewById(R.id.liveControls)
+        liveTitle = playerRoot.findViewById(R.id.liveTitle)
+        livePauseResume = playerRoot.findViewById(R.id.livePauseResume)
+        livePauseResume.setOnClickListener { coordinator.pauseResume() }
+        playerRoot.findViewById<Button>(R.id.liveStop).setOnClickListener { coordinator.stop() }
+        playerRoot.findViewById<Button>(R.id.liveReturnVideo).setOnClickListener { coordinator.stopLive() }
         debugStatus = debugRoot.findViewById(R.id.debugStatus)
         storageWarning = debugRoot.findViewById(R.id.storageWarning)
         currentItem = debugRoot.findViewById(R.id.currentItem)
@@ -272,8 +281,12 @@ open class MainActivity : Activity() {
                     }
                 } else if (event.action == KeyEvent.ACTION_UP && heldParentKey == event.keyCode) {
                     heldParentKey = null; handler.removeCallbacks(parentHold)
-                    if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && childLibrary.visibility==View.VISIBLE)
+                    if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && childLibrary.visibility==View.VISIBLE) {
                         childLibrary.findFocus()?.performClick()
+                    } else if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && latestSnapshot.live!=null && liveControls.visibility==View.VISIBLE) {
+                        val focus=playerRoot.findFocus()
+                        if(focus?.id in LIVE_BUTTON_IDS)focus.performClick()
+                    }
                 }
                 return true
             }
@@ -321,7 +334,7 @@ open class MainActivity : Activity() {
     private fun handleParentBack() {
         if (!ownerReady) return
         if (parentDialog != null) parentDialog?.dismiss() else if (debugVisible) showPlayer()
-        else if(latestSnapshot.queueState.childScreen.enabled) {
+        else if(latestSnapshot.live == null && (latestSnapshot.queueState.childScreen.enabled || hasApprovedChannels())) {
             if(childLibrary.visibility==View.VISIBLE) {
                 if(latestSnapshot.queueState.currentItem!=null && latestSnapshot.queueState.intent!=dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP) {
                     childBrowseRequested=false;renderChildLibrary(latestSnapshot)
@@ -741,11 +754,33 @@ open class MainActivity : Activity() {
         playerStatus.visibility = if (playerMessage == null) View.GONE else View.VISIBLE
         playerStatus.text = playerMessage.orEmpty()
 
+        val live = snapshot.live
+        val liveControlsWereVisible = liveControls.visibility == View.VISIBLE
+        val focusedBefore = playerRoot.findFocus()?.id
+        liveControls.visibility = if (live == null) View.GONE else View.VISIBLE
+        if (live != null) {
+            val channelName = serviceRuntime?.iptv?.catalog?.channel(live.spec.channelKey)?.name ?: live.spec.channelKey
+            liveTitle.text = buildString {
+                append("Прямой эфир: ");append(channelName)
+                append("\n");append(debugStatusText(snapshot))
+                if (snapshot.diagnostics.isNotBlank()) { append("\n");append(snapshot.diagnostics) }
+                if (snapshot.error != null) { append("\n");append(errorStatusText(snapshot)) }
+            }
+            livePauseResume.text = if (live.intent == dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY) "Пауза" else "Смотреть"
+        }
+        if (live != null && !liveControlsWereVisible) {
+            livePauseResume.requestFocus()
+        } else if (live == null && liveControlsWereVisible && focusedBefore in LIVE_BUTTON_IDS) {
+            playerRoot.findViewById<View>(R.id.playerView).requestFocus()
+        }
+
         debugStatus.text = debugStatusText(snapshot)
         renderSessionStatus()
         storageWarning.visibility = if (snapshot.storageWarning) View.VISIBLE else View.GONE
         val current = snapshot.queueState.currentItem
-        currentItem.text = if (current == null) {
+        currentItem.text = if (live != null) {
+            "Прямой эфир: ${serviceRuntime?.iptv?.catalog?.channel(live.spec.channelKey)?.name ?: live.spec.channelKey}"
+        } else if (current == null) {
             getString(R.string.debug_empty)
         } else {
             buildString {
@@ -764,10 +799,13 @@ open class MainActivity : Activity() {
 
     private fun renderChildLibrary(snapshot:CoordinatorSnapshot) {
         val q=snapshot.queueState
-        val show=!debugVisible && q.childScreen.enabled && (childBrowseRequested || q.intent==dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP || q.finished || q.items.isEmpty())
+        val channels=approvedChannelCards(serviceRuntime?.iptv?.catalog ?: dev.siyovush.parentcast.tv.iptv.IptvCatalog.Empty)
+        childLibrary.renderChannels(channels)
+        val show=!debugVisible && snapshot.live==null && (q.childScreen.enabled || channels.isNotEmpty()) &&
+            (childBrowseRequested || q.intent==dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP || q.finished || q.items.isEmpty())
         val appeared=show && childLibrary.visibility!=View.VISIBLE
         childLibrary.visibility=if(show)View.VISIBLE else View.GONE
-        if(!q.childScreen.enabled)childBrowseRequested=false
+        if(!q.childScreen.enabled && channels.isEmpty())childBrowseRequested=false
         if(!show)return
         val allowed=q.childScreen.groupIds.toSet()
         childLibrary.render(q.groups.filter { it.id in allowed }.map { group ->
@@ -777,6 +815,20 @@ open class MainActivity : Activity() {
         })
         if(appeared)childLibrary.focusFirst()
     }
+
+    private fun openChildChannel(spec: dev.siyovush.parentcast.tv.iptv.LiveStreamSpec) {
+        if(!ownerReady || debugVisible || retired)return
+        val runtime=serviceRuntime ?: return
+        if(!runtime.iptv.isApproved(spec)) {
+            android.widget.Toast.makeText(this,"Этот поток не разрешён родителем.",android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        childBrowseRequested=false
+        coordinator.playLive(spec)
+    }
+
+    private fun hasApprovedChannels():Boolean =
+        serviceRuntime?.iptv?.catalog?.childVisibleChannels?.isNotEmpty() == true
 
     private fun openChildGroup(id:String) {
         if(!ownerReady || debugVisible || retired)return
@@ -858,5 +910,6 @@ open class MainActivity : Activity() {
         private var activeActivity: WeakReference<MainActivity>? = null
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val PANEL_PORT = 8765
+        private val LIVE_BUTTON_IDS = setOf(R.id.livePauseResume, R.id.liveStop, R.id.liveReturnVideo)
     }
 }

@@ -75,7 +75,7 @@ function openImportOrder(){
 }
 function openOnlineQueueOrder(){
     const pending=programmeData()?.onlineQueue || [];
-    if(pending.length<2 || experienceBusy)return;
+    if(pending.length<2 || experienceBusy || state.live)return;
     const entries=new Map(pending.map(entry=>[entry.groupId || entry.videoId,entry]));
     openOrderEditor({kind:"online",title:"Порядок онлайн-очереди",ids:[...entries.keys()],entries,version:state.queueVersion});
 }
@@ -221,7 +221,7 @@ function renderOnlineQueue(programme) {
     const box=byId("onlineQueue"), list=byId("onlineQueueItems");
     if (!box || !list) return;
     const queued=programme?.onlineQueue || [];
-    box.hidden=!queued.length;
+    box.hidden=!queued.length || !!state.live;
     const edit=byId("editOnlineQueueOrder");
     edit.hidden=queued.length<2;edit.disabled=experienceBusy;
     const rows=queued.map(entry=>onlineQueueRow(entry,programme));
@@ -240,7 +240,24 @@ function renderOnlineQueue(programme) {
 
 function renderExperience(){
     if(!state||!byId("experienceMessage"))return;const p=programmeData();byId("programmeUndo").hidden=!p?.undo?.available;byId("programmeUndo").disabled=experienceBusy;byId("programmeUndo").textContent=p?.undo?.available?"Отменить: "+(p.undo.label||"последнюю правку"):"Отменить правку";
+    const live=!!state.live;
     renderOnlineQueue(p);
+    byId("streamingProgressText").hidden=live;
+    byId("offlineProgrammeDuration").hidden=live;
+    byId("bufferedProgress").hidden=live;
+    byId("bufferedLabel").hidden=live;
+    document.querySelectorAll(".playback-extras").forEach(node=>{node.hidden=live;});
+    if(live){
+        byId("streamingProgressText").textContent="";
+        byId("offlineProgrammeDuration").textContent="";
+        byId("bufferedLabel").textContent="";
+        byId("stopAfterCurrent").disabled=true;byId("currentBookmarks").disabled=true;
+        byId("clearPlayNext").hidden=true;
+        byId("nextVideoTitle").textContent="Прямой эфир";byId("nextVideoMeta").textContent="";
+        byId("nowNext").textContent="Прежняя видеопозиция сохранена; возврат — отдельной кнопкой";
+        updateExperienceRows();updateSelectionToolbar();renderChildSettings();renderProgrammeHistory();if(programmeEditor)paintEditor();
+        return;
+    }
     const current=state.items[state.currentIndex],group=(state.groups||[]).find(g=>g.id===state.activeGroupId),ids=group?.videoIds||p?.looseVideoIds||[];const ready=ids.map(programmeItem).filter(Boolean).filter(videoReady),known=ready.filter(e=>Number.isFinite(e.durationSeconds));byId("offlineProgrammeDuration").textContent=`Готово офлайн: ${ready.length} видео · ${formatDuration(known.reduce((sum,e)=>sum+e.durationSeconds,0))}${known.length<ready.length?" + длительность уточняется":""}`;
     const buffered=Number(state.bufferedPositionMs),duration=Number(state.durationMs);byId("bufferedProgress").max=Math.max(1,duration||1);byId("bufferedProgress").value=Number.isFinite(buffered)?Math.min(duration||buffered,buffered):0;byId("bufferedLabel").textContent=Number.isFinite(buffered)&&duration>0?"В буфере до "+resumeTime(buffered):"";
     byId("stopAfterCurrent").checked=!!p?.stopAfterCurrent;byId("stopAfterCurrent").disabled=experienceBusy||!p;byId("currentBookmarks").disabled=!current||!p;

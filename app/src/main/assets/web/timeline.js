@@ -10,6 +10,8 @@ function timelinePosition() {
     return Math.min(timelineSample.duration || Infinity,timelineSample.position+extra);
 }
 function renderTimeline() {
+    byId("playbackTimeline").hidden=!!state?.live;
+    if(state?.live){timelineEdit=null;byId("playheadSlider").disabled=true;byId("seekBack").disabled=true;byId("seekForward").disabled=true;return;}
     if(!state){byId("playheadSlider").disabled=true;byId("seekBack").disabled=true;byId("seekForward").disabled=true;return;}
     if(timelineEdit && timelineEdit.identity!==timelineIdentity(state)) {
         if(!timelineBusy)timelineStaleEdit=true;

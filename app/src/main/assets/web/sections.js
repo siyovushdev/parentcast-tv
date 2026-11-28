@@ -31,11 +31,11 @@ function initializeFamilyLayout() {
     const cards=new Map(oldSections.map(card=>[card.querySelector("[data-section]")?.dataset.section || "remote",card]));
     control.querySelector(".section-nav")?.remove();control.querySelector(".section-tools")?.remove();
     const nav=familyElement("nav","app-nav");nav.setAttribute("aria-label","Основные разделы");
-    for(const [page,symbol,name] of [["remote","▷","Пульт"],["library","▤","Медиатека"],["downloads","↓","Загрузки"],["settings","⚙","Настройки"]]) {
+    for(const [page,symbol,name] of [["remote","▷","Пульт"],["iptv","▣","Телевидение"],["library","▤","Медиатека"],["downloads","↓","Загрузки"],["settings","⚙","Настройки"]]) {
         const b=familyButton("", "page");b.dataset.page=page;b.append(familyElement("span","nav-symbol",symbol),document.createTextNode(name));b.firstChild.setAttribute("aria-hidden","true");nav.append(b);
     }
     const pages=familyElement("div","app-pages");
-    for(const [page,title,subtitle] of [["remote","Пульт","Сейчас на телевизоре"],["library","Медиатека","Ваша программа, в вашем порядке"],["downloads","Загрузки","Очередность скачивания не меняет порядок просмотра"],["settings","Настройки","Хранилище и доступ семьи"],["add","Добавить в медиатеку","Выбор и порядок — до подтверждения"]]) {
+    for(const [page,title,subtitle] of [["remote","Пульт","Сейчас на телевизоре"],["iptv","Телевидение","Каналы, выбранные родителем"],["library","Медиатека","Ваша программа, в вашем порядке"],["downloads","Загрузки","Очередность скачивания не меняет порядок просмотра"],["settings","Настройки","Хранилище и доступ семьи"],["add","Добавить в медиатеку","Выбор и порядок — до подтверждения"]]) {
         const panel=familyElement("section","app-page");panel.dataset.pagePanel=page;panel.hidden=page!=="library";
         const heading=familyElement("div","page-heading"),text=familyElement("div");text.append(familyElement("h1","",title),familyElement("p","muted",subtitle));heading.append(text);
         if(page==="remote" || page==="library")heading.append(familyButton("＋ Добавить","add",""));
@@ -53,6 +53,7 @@ function initializeFamilyLayout() {
     const fold=key=>{const card=cards.get(key);const details=card.querySelector("details[data-section]");if(details){details.open=false;details.querySelector("[data-section-close]")?.remove();}return card;};
     const remote=cards.get("remote");remote.querySelector("h2").hidden=true;
     page("remote").append(remote,familyTemplate('<section class="card next-video"><p class="eyebrow">Далее по программе</p><h3 id="nextVideoTitle">Ролик не выбран</h3><p id="nextVideoMeta" class="muted small"></p></section>'),fold("play-now"));
+    page("iptv").append(unwrap("iptv"));
     const library=unwrap("queue");library.className="library-programme";library.querySelector("h2").hidden=true;
     const clearControls=library.querySelector(".row");const clearNote=library.querySelector("p");clearNote.remove();
     library.querySelectorAll(":scope > p.muted").forEach(e=>e.remove());
@@ -92,17 +93,18 @@ function initializeFamilyLayout() {
     control.append(familyTemplate('<aside class="now-bar" aria-label="Сейчас и далее"><button type="button" class="now-description" data-family-action="page" data-page="remote"><span id="nowStatus" class="eyebrow">Сейчас на ТВ</span><strong id="nowTitle">Ролик не выбран</strong><span id="nowNext" class="small muted"></span></button><div class="controls"><button id="nowToggle" type="button" data-family-playback="PLAY" class="secondary">Продолжить</button><button type="button" data-family-playback="STOP" class="secondary">Стоп</button></div></aside>'));
     control.classList.add("family-ready");
     const stored=readJson("parentcast.family-view.v1",{});const theme=["light","dark","system"].includes(stored.theme)?stored.theme:"system";byId("themeSelect").value=theme;setFamilyTheme(theme);
-    showFamilyPage(["remote","library","downloads","settings"].includes(stored.page)?stored.page:"library",false);
+    showFamilyPage(["remote","iptv","library","downloads","settings"].includes(stored.page)?stored.page:"library",false);
 }
 
 function setFamilyTheme(theme){document.documentElement.dataset.theme=theme;}
 function saveFamilyView(){try{writeJson("parentcast.family-view.v1",{page:familyPage,theme:byId("themeSelect").value});}catch(_){}}
 function showFamilyPage(page,scroll=true){
-    if(!["remote","library","downloads","settings","add"].includes(page))return;
+    if(!["remote","iptv","library","downloads","settings","add"].includes(page))return;
     familyPage=page;document.querySelectorAll("[data-page-panel]").forEach(p=>p.hidden=p.dataset.pagePanel!==page);
     document.querySelectorAll(".app-nav [data-page]").forEach(b=>{if(b.dataset.page===page || (page==="add"&&b.dataset.page==="library"))b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
     saveFamilyView();if(scroll)window.scrollTo({top:0,behavior:"instant"});
     if(page==="settings"||page==="add")run(refreshStorage);
+    if(page==="iptv")run(refreshIptvCatalog);
 }
 function showAddSource(source){byId("onlineImport").hidden=source!=="link";byId("localSection").hidden=source!=="local";document.querySelectorAll("[data-add-source]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.addSource===source)));}
 function nextProgrammeItem(){
@@ -120,6 +122,17 @@ function nextProgrammeGroup(){
 }
 function renderFamilyState(){
     if(!state||!byId("nowTitle"))return;
+    if(state.live){
+        byId("nowStatus").textContent="Прямой эфир · "+(statusNames[state.status]||state.status);
+        byId("nowTitle").textContent=state.currentTitle||state.live.channelKey;
+        byId("nowNext").textContent="Прежняя видеопозиция сохранена; возврат — отдельной кнопкой";
+        byId("nextVideoTitle").textContent="Эфир не является скачанным роликом";
+        byId("nextVideoMeta").textContent=state.live.diagnostics||"";
+        const toggle=byId("nowToggle");toggle.textContent=state.live.intent==="PLAY"?"Пауза":"Продолжить";toggle.dataset.familyPlayback=state.live.intent==="PLAY"?"PAUSE_RESUME":"PLAY";toggle.disabled=false;
+        byId("resumePlayback").disabled=false;
+        byId("libraryResume").hidden=true;
+        return;
+    }
     const current=state.items[state.currentIndex],next=nextProgrammeItem(),group=(state.groups||[]).find(g=>g.id===state.activeGroupId);
     byId("nowStatus").textContent="Сейчас на ТВ · "+(statusNames[state.status]||state.status);
     byId("nowTitle").textContent=state.currentTitle||current?.title||"Ролик не выбран";

@@ -28,7 +28,8 @@ class Media3PlaybackPlayer(
         dev.siyovush.parentcast.tv.youtube.DisabledYouTubeSession,
     private val allowLocalFile: (String, java.io.File) -> Boolean = { _, _ -> false },
     private val streamDataSource: (StreamSpec) -> androidx.media3.datasource.DataSource.Factory? = { null },
-) : PlaybackPlayer {
+    private val liveDataSourceFactory: androidx.media3.datasource.DataSource.Factory? = null,
+) : PlaybackPlayer, LivePlaybackPlayer {
     private val context = context.applicationContext
     private var playerView: PlayerView? = null
     private val player = ExoPlayer.Builder(this.context).setLoadControl(
@@ -38,6 +39,7 @@ class Media3PlaybackPlayer(
     private var listener: PlaybackPlayer.Listener? = null
     private var activeGeneration = 0L
     private var activeVideo: ResolvedVideo? = null
+    private var activeLive: dev.siyovush.parentcast.tv.iptv.LiveStreamSpec? = null
     private var hasRenderedFirstFrame = false
     private var rebufferCount = 0
 
@@ -111,6 +113,7 @@ class Media3PlaybackPlayer(
     ) {
         activeGeneration = generation
         activeVideo = video
+        activeLive = null
         rebufferCount = 0
         hasRenderedFirstFrame = false
         val videoSource = progressiveSource(video.videoId, video.video)
@@ -119,6 +122,27 @@ class Media3PlaybackPlayer(
         } ?: videoSource
         player.setMediaSource(source)
         player.seekTo(positionMs.coerceAtLeast(0))
+        player.playWhenReady = playWhenReady
+        player.prepare()
+    }
+
+    override fun prepareLive(
+        generation: Long,
+        spec: dev.siyovush.parentcast.tv.iptv.LiveStreamSpec,
+        playWhenReady: Boolean,
+    ) {
+        val factory = requireNotNull(liveDataSourceFactory) { "Guarded live HLS source unavailable" }
+        activeGeneration = generation
+        activeVideo = null
+        activeLive = spec
+        rebufferCount = 0
+        hasRenderedFirstFrame = false
+        val mediaItem = MediaItem.Builder().setUri(spec.url).build()
+        player.setMediaSource(
+            androidx.media3.exoplayer.hls.HlsMediaSource.Factory(factory).createMediaSource(mediaItem),
+        )
+        // Live starts at the current broadcast point; no saved video position is applied.
+        player.seekToDefaultPosition()
         player.playWhenReady = playWhenReady
         player.prepare()
     }
@@ -134,6 +158,7 @@ class Media3PlaybackPlayer(
     override fun stop() {
         activeGeneration = 0
         activeVideo = null
+        activeLive = null
         hasRenderedFirstFrame = false
         player.stop()
         player.clearMediaItems()
@@ -150,6 +175,7 @@ class Media3PlaybackPlayer(
     override fun release() {
         activeGeneration = 0
         activeVideo = null
+        activeLive = null
         listener = null
         playerView?.player = null
         playerView = null
@@ -219,22 +245,28 @@ class Media3PlaybackPlayer(
     }
 
     private fun mapError(error: PlaybackException): PlaybackFailure =
-        classifyPlaybackError(error,activeVideo?.video?.onlineKey!=null)
+        classifyPlaybackError(error,activeVideo?.video?.onlineKey!=null,activeLive!=null)
 }
 
-/** Only a selected direct-online source may be reopened automatically. */
+/** Only a selected direct-online source or a retryable live network failure is reopened. */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun classifyPlaybackError(error:PlaybackException,online:Boolean):PlaybackFailure {
+internal fun classifyPlaybackError(error:PlaybackException,online:Boolean,live:Boolean=false):PlaybackFailure {
     val causes=generateSequence(error as Throwable){it.cause}.take(12).toList()
     val reason=causes.filterIsInstance<dev.siyovush.parentcast.tv.streaming.RangeFailure>().firstOrNull()?.reason
-    val forbidden=causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().any {it.responseCode==403}
+    val policy=causes.any {it is dev.siyovush.parentcast.tv.iptv.LiveHttpGuard.PolicyException}
+    val responseCodes=causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().map {it.responseCode}
+    val forbidden=403 in responseCodes
     val decoder=error.errorCode in setOf(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
     val parser=causes.any {it is androidx.media3.common.ParserException}
     val network=causes.any {it is IOException}
     val retryable=reason in setOf("NETWORK_RETRY","URL_EXPIRED") || (reason==null && network && !parser)
+    val liveRetryable=!policy && reason==null && network && !parser && !decoder &&
+        responseCodes.all { it==408 || it==429 || it>=500 }
     val recovery=when {
-        !online || decoder -> OnlineRecovery.NONE
+        decoder -> OnlineRecovery.NONE
+        live -> if(liveRetryable)OnlineRecovery.NETWORK else OnlineRecovery.NONE
+        !online -> OnlineRecovery.NONE
         reason!=null && !retryable -> OnlineRecovery.NONE
         parser -> OnlineRecovery.CONTAINER
         retryable -> OnlineRecovery.NETWORK
@@ -242,12 +274,14 @@ internal fun classifyPlaybackError(error:PlaybackException,online:Boolean):Playb
     }
     val kind=when {
         decoder -> PlaybackErrorKind.DECODER
+        live && policy -> PlaybackErrorKind.UNSUPPORTED
         parser && !online -> PlaybackErrorKind.PLAYBACK
         reason in setOf("UNSUPPORTED_MEDIA_HOST","RANGE_UNSUPPORTED","INVALID_RANGE","REPRESENTATION_CHANGED","QUALITY_UNAVAILABLE") -> PlaybackErrorKind.UNSUPPORTED
         reason=="UNAVAILABLE" -> PlaybackErrorKind.UNAVAILABLE
         network -> PlaybackErrorKind.NETWORK
         else -> PlaybackErrorKind.PLAYBACK
     }
-    return PlaybackFailure(kind,canRefresh=forbidden,diagnostic=reason ?: if(parser) (if(online) "ONLINE_CONTAINER_READ" else "FILE_DAMAGED") else "",
+    return PlaybackFailure(kind,canRefresh=forbidden && !live,
+        diagnostic=if(live && policy)"LIVE_URL_POLICY" else reason ?: if(parser) (if(online) "ONLINE_CONTAINER_READ" else "FILE_DAMAGED") else "",
         stopRequested=reason=="YOUTUBE_AUTH_REQUIRED",onlineRecovery=recovery)
 }

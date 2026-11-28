@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import dev.siyovush.parentcast.tv.prepared.StorageAvailability
 
+internal const val M3U_PREVIEW_BODY_LIMIT = 6 * 256 * 1024 + 64 * 1024
+
 internal data class ApiRequest(
     val method: String,
     val path: String,
@@ -43,6 +45,8 @@ internal class ApiController(
     private val covers: PlaylistCovers? = null,
     private val online: OnlineVideoApi? = null,
     private val streamingState: ((CoordinatorSnapshot, StorageAvailability?) -> JSONObject)? = null,
+    private val iptv: IptvApi? = null,
+    private val iptvImport: IptvImportApi? = null,
 ) {
     private class CommandLock(var users:Int=0)
     private val commandLocks=mutableMapOf<String,CommandLock>()
@@ -50,7 +54,8 @@ internal class ApiController(
         if (!security.isHostAllowed(request.headers["host"])) {
             return ApiResponse(421, error("MISDIRECTED_HOST"))
         }
-        if (request.body.length > 65_536) return ApiResponse(413, error("BODY_TOO_LARGE"))
+        val bodyLimit = if (request.path == "/api/iptv/import/m3u-preview") M3U_PREVIEW_BODY_LIMIT else 65_536
+        if (request.body.toByteArray(Charsets.UTF_8).size > bodyLimit) return ApiResponse(413, error("BODY_TOO_LARGE"))
         if (request.method == "OPTIONS") return ApiResponse(403, error("FORBIDDEN"))
         return when {
             request.method == "GET" && request.path == "/" -> staticAsset("web/index.html", "text/html; charset=utf-8")
@@ -61,6 +66,7 @@ internal class ApiController(
             request.method == "GET" && request.path == "/sections.js" -> staticAsset("web/sections.js", "text/javascript; charset=utf-8")
             request.method == "GET" && request.path == "/media.js" -> staticAsset("web/media.js", "text/javascript; charset=utf-8")
             request.method == "GET" && request.path == "/experience.js" -> staticAsset("web/experience.js", "text/javascript; charset=utf-8")
+            request.method == "GET" && request.path == "/iptv.js" -> staticAsset("web/iptv.js", "text/javascript; charset=utf-8")
             request.method == "GET" && request.path == "/style.css" -> staticAsset("web/style.css", "text/css; charset=utf-8")
             request.method == "GET" && request.path == "/api/health" -> ApiResponse(200, JSONObject().put("ok", true).put("version", 1).toString())
             request.method == "POST" && request.path == "/api/pair" -> pair(request)
@@ -106,6 +112,10 @@ internal class ApiController(
         val device = authorizedDevice(request.headers) ?: return ApiResponse(401, error("UNAUTHORIZED"))
         if (request.method == "GET" && request.path.startsWith("/api/thumbnails/")) return thumbnail?.invoke(request.path.removePrefix("/api/thumbnails/"), device.deviceId) ?: ApiResponse(404, error("NOT_FOUND"))
         if (request.method == "GET" && request.path == "/api/state") return ApiResponse(200, stateBody())
+        if (request.method == "GET" && request.path == "/api/iptv/catalog") {
+            val result = iptv?.catalog() ?: return ApiResponse(404, error("NOT_FOUND"))
+            return ApiResponse(result.first, result.second)
+        }
         if (request.method == "GET" && request.path == "/api/programme") return programme?.read() ?: ApiResponse(404,error("NOT_FOUND"))
         if (request.method == "GET" && request.path.startsWith("/api/covers/")) {
             val id=request.path.removePrefix("/api/covers/")
@@ -123,6 +133,59 @@ internal class ApiController(
         if (request.method != "POST") return ApiResponse(404, error("NOT_FOUND"))
         if (!security.isStateChangeAllowed(request.headers)) return ApiResponse(403, error("FORBIDDEN"))
         return when (request.path) {
+            "/api/iptv/import/org-preview" -> mutation(request, device) { json ->
+                iptvImport?.orgPreview(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/import/manual-preview" -> mutation(request, device) { json ->
+                iptvImport?.manualPreview(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/import/m3u-preview" -> mutation(request, device) { json ->
+                iptvImport?.m3uPreview(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/import/apply" -> mutation(request, device) { json ->
+                iptvImport?.apply(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/import/cancel-preview" -> mutation(request, device) { json ->
+                iptvImport?.cancel(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/reload" -> mutation(request, device) { _ ->
+                iptv?.reloadCatalog() ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/epg-refresh" -> mutation(request, device) { _ ->
+                iptv?.epgRefresh() ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/approve" -> mutation(request, device) { json ->
+                iptv?.approve(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/revoke" -> mutation(request, device) { json ->
+                iptv?.revoke(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/backup" -> mutation(request, device) { json ->
+                iptv?.backup(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/favorite" -> mutation(request, device) { json ->
+                iptv?.favorite(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/notes" -> mutation(request, device) { json ->
+                iptv?.notes(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/language" -> mutation(request, device) { json ->
+                iptv?.language(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/move" -> mutation(request, device) { json ->
+                iptv?.move(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/check" -> mutation(request, device) { json ->
+                iptv?.check(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/play" -> mutation(request, device) { json ->
+                if (displayReady?.invoke() == false) 409 to error("OPEN_PLAYER_ON_TV")
+                else iptv?.play(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/return-to-video" -> mutation(request, device) {
+                if (displayReady?.invoke() == false) 409 to error("OPEN_PLAYER_ON_TV")
+                else iptv?.returnToVideo() ?: (404 to error("NOT_FOUND"))
+            }
             "/api/programme" -> mutation(request, device) { json ->
                 programme?.mutate(json,commandStorageKey(request,device,json),requestFingerprint(json))?.let { it.code to it.body } ?: (404 to error("NOT_FOUND"))
             }
@@ -248,18 +311,34 @@ internal class ApiController(
     }
 
     private fun mutateLocked(request:ApiRequest,json:JSONObject,storageKey:String,action:(JSONObject)->Pair<Int,String>):ApiResponse {
-        val fingerprint = if (online?.handles(request.path)==true || playlists?.handles(request.path) == true || localMedia?.handles(request.path)==true || request.path in setOf("/api/queue/add", "/api/prepared", "/api/storage", "/api/programme", "/api/covers/frame", "/api/queue/clear-all", "/api/queue/reorder", "/api/queue/select", "/api/queue/group-order", "/api/queue/group-remove")) requestFingerprint(json) else null
+        val fingerprint = if (online?.handles(request.path)==true || playlists?.handles(request.path) == true || localMedia?.handles(request.path)==true || request.path.startsWith("/api/iptv/") || request.path in setOf("/api/queue/add", "/api/prepared", "/api/storage", "/api/programme", "/api/covers/frame", "/api/queue/clear-all", "/api/queue/reorder", "/api/queue/select", "/api/queue/group-order", "/api/queue/group-remove")) requestFingerprint(json) else null
+        val previewPath = request.path in setOf("/api/iptv/import/org-preview", "/api/iptv/import/manual-preview", "/api/iptv/import/m3u-preview")
         idempotencyStore.get(storageKey)?.let {
             val legacyAdd = request.path == "/api/queue/add" && it.requestFingerprint == null
             if (fingerprint != null && !legacyAdd && it.requestFingerprint != fingerprint) return ApiResponse(409, error("IDEMPOTENCY_KEY_REUSED"))
+            if (previewPath && it.code == 200) {
+                val receipt = try { JSONObject(it.body) } catch (_: Exception) { null }
+                if (receipt?.has("previewId") == true && receipt.has("fingerprint")) {
+                    val replay = iptvImport?.replay(receipt) ?: (409 to error("PREVIEW_EXPIRED"))
+                    return ApiResponse(replay.first, replay.second)
+                }
+            }
             return ApiResponse(it.code, it.body)
         }
         val result = action(json)
         if (fingerprint == null || (result.first < 500 && result.first != 429)) {
             try {
-                idempotencyStore.put(storageKey, StoredResponse(result.first, result.second, System.currentTimeMillis(), fingerprint))
+                val storedBody = if (previewPath && result.first == 200) {
+                    val preview = JSONObject(result.second)
+                    JSONObject()
+                        .put("previewId", preview.getString("previewId"))
+                        .put("fingerprint", preview.getString("fingerprint"))
+                        .toString()
+                } else {
+                    result.second
+                }
+                idempotencyStore.put(storageKey, StoredResponse(result.first, storedBody, System.currentTimeMillis(), fingerprint))
             } catch (_: Exception) {
-                // Batch receipt already lives in the same atomic file as queue changes.
                 return ApiResponse(503, error("COMMAND_STORAGE_ERROR"))
             }
         }
@@ -302,9 +381,10 @@ internal class ApiController(
     private fun playback(json: JSONObject): Pair<Int, String> {
         val action = json.optString("action")
         if (action !in setOf("PLAY", "PAUSE_RESUME", "NEXT", "STOP")) return badRequest()
-        val intent = dispatcher.call { coordinator.currentSnapshot().queueState.intent }
+        val snapshot = dispatcher.call { coordinator.currentSnapshot() }
+        val intent = snapshot.live?.intent ?: snapshot.queueState.intent
         val startsPlayback = action == "PLAY" || (action == "PAUSE_RESUME" && intent != dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY) ||
-            (action == "NEXT" && intent == dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY)
+            (action == "NEXT" && snapshot.live == null && intent == dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY)
         if (startsPlayback && displayReady?.invoke() == false) return 409 to error("OPEN_PLAYER_ON_TV")
         dispatcher.call {
             when (action) {
@@ -404,6 +484,7 @@ internal class ApiController(
             .put("status", snapshot.status.name)
             .put("localPlayback", snapshot.localPlayback)
             .put("currentTitle", snapshot.currentTitle)
+            .put("live", liveStateJson(snapshot))
             .put("diagnostics", snapshot.diagnostics)
             .put("error", error ?: JSONObject.NULL)
             .put("updatedAtMs", snapshot.updatedAtMs)

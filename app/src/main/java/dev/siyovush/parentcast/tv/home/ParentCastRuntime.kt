@@ -28,7 +28,11 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
     val prepared = PreparedRuntime.get(app, session)
     val streaming = StreamingRuntime.get(app, prepared, session)
     val onlinePlayback = dev.siyovush.parentcast.tv.streaming.OnlinePlayback(File(app.noBackupFilesDir,"online-playback.json"),session,streaming::playbackPreview)
-    val player = Media3PlaybackPlayer(app, session, prepared::allowsPlaybackFile) { spec -> onlinePlayback.dataSourceFactory(spec) ?: streaming.dataSourceFactory(spec) }
+    val iptv = dev.siyovush.parentcast.tv.iptv.IptvRuntime(File(app.filesDir, "iptv-catalog.json"))
+    private val iptvEpg = dev.siyovush.parentcast.tv.iptv.IptvEpgManager(File(app.noBackupFilesDir, "iptv-epg.json"))
+    val player = Media3PlaybackPlayer(app, session, prepared::allowsPlaybackFile,
+        streamDataSource = { spec -> onlinePlayback.dataSourceFactory(spec) ?: streaming.dataSourceFactory(spec) },
+        liveDataSourceFactory = dev.siyovush.parentcast.tv.iptv.LiveHttpGuard.dataSourceFactory())
     val coordinator = PlaybackCoordinator(onlinePlayback.source(streaming.source(PreparedYouTubeSource(prepared, YtDlpYouTubeSource(app, session)))),
         AtomicQueueStore(File(app.filesDir, "queue-state.json")), player, scope,
         onlinePlayback = onlinePlayback::enabled,
@@ -37,7 +41,8 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
         },
         autoResumeOnStartup = ParentModeSettings(app).autoResumeAfterBoot,
         authorizationGate = { prepared.snapshot().enabled || !session.isSupported || session.isEnabled },
-        localSource = object : dev.siyovush.parentcast.tv.youtube.YouTubeSource { override suspend fun resolve(videoId: String) = prepared.localOrWait(videoId, own = true) ?: error("LOCAL_FILE_NOT_FOUND") })
+        localSource = object : dev.siyovush.parentcast.tv.youtube.YouTubeSource { override suspend fun resolve(videoId: String) = prepared.localOrWait(videoId, own = true) ?: error("LOCAL_FILE_NOT_FOUND") },
+        liveApproval = iptv::isApproved)
     val tokens = AtomicTokenStore(File(app.filesDir, "device-tokens.json"))
     val pairing = PairingManager(SharedPinSettings(app), tokens)
     private val durationSource = dev.siyovush.parentcast.tv.media.OnlineVideoSource(YtDlpYouTubeSource(app, session, publicOnly=true),dev.siyovush.parentcast.tv.media.VkVideoSource(app))
@@ -84,7 +89,8 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
     var serverError: Boolean = false
         private set
     private val pauseWhenHidden = Runnable {
-        if (!player.hasVisibleView() && coordinator.currentSnapshot().queueState.intent == PlaybackIntent.PLAY) coordinator.pauseResume()
+        val snapshot = coordinator.currentSnapshot()
+        if (!player.hasVisibleView() && (snapshot.live?.intent ?: snapshot.queueState.intent) == PlaybackIntent.PLAY) coordinator.pauseResume()
     }
     fun attachDisplay(view: androidx.media3.ui.PlayerView) { handler.removeCallbacks(pauseWhenHidden); player.attachView(view) }
     fun detachDisplay(view: androidx.media3.ui.PlayerView, pause: Boolean) {
@@ -105,7 +111,12 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
         override fun run() { coordinator.savePosition(); PlaybackRecoveryProbe.poll(app,coordinator,onlinePlayback::enabled); handler.postDelayed(this, 5_000) }
     }
     init {
+        iptv.onCatalogChanged = { handler.post { onIptvCatalogChanged() } }
         lateinit var api: ApiController
+        val importTransport = dev.siyovush.parentcast.tv.iptv.IptvImportTransport()
+        val orgAdapter = dev.siyovush.parentcast.tv.iptv.IptvOrgCatalogAdapter(importTransport,
+            dev.siyovush.parentcast.tv.iptv.NexusMetadataAdapter(importTransport))
+        val m3uAdapter = dev.siyovush.parentcast.tv.iptv.M3uCatalogAdapter(importTransport)
         val playlists = PlaylistApi(previews, AtomicCollectionStore(File(app.noBackupFilesDir, "saved-collections.json")),
             coordinator, dispatcher, metadataTitle=prepared::mediaTitle, metadataDuration=::mediaDuration, stateBody={ api.stateBody() })
         api = ApiController(pairing, tokens, AtomicIdempotencyStore(File(app.filesDir, "idempotency.json")), coordinator,
@@ -121,6 +132,7 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
                     (queue.onlinePlaybackRequested || onlinePlayback.enabled(current.videoId))
                 JSONObject().put("entries", JSONArray().apply { streaming.states(storage).forEach { put(streamStatus(it)) } })
                     .put("current", when {
+                        snapshot.live != null -> JSONObject.NULL
                         direct && current != null -> JSONObject().put("videoId", current.videoId)
                             .put("mode", "ONLINE").put("height", onlinePlayback.height(current.videoId))
                             .put("percent", JSONObject.NULL)
@@ -131,18 +143,22 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
                 val allowed = dispatcher.call { coordinator.currentSnapshot().queueState.items.any { it.videoId == id } } ||
                     prepared.localEntries().any { it.id == id } || playlists.containsVideo(owner, id) || online.containsVideo(owner,id)
                 thumbnails.read(id, allowed)
-            })
+            },
+            iptv = IptvApi(iptv, coordinator, dispatcher, epg = iptvEpg),
+            iptvImport = IptvImportApi(iptv, dispatcher, orgAdapter::fetch, m3uAdapter::manual,
+                { text, url, query -> if (text != null) m3uAdapter.parse(text, query) else m3uAdapter.fetch(requireNotNull(url), query) }))
         controller = api
         coordinator.setListener { snapshot ->
             val q = snapshot.queueState
+            val liveActive = snapshot.live != null
             val current = q.currentItem
             val direct = current != null && !current.local &&
                 (q.onlinePlaybackRequested || onlinePlayback.enabled(current.videoId))
-            onlinePlayback.syncPlayback(current?.videoId?.takeIf { q.intent != PlaybackIntent.STOP },
-                q.onlinePlaybackRequested && direct)
-            prepared.setOnlinePriority(q.intent == PlaybackIntent.PLAY && direct)
+            onlinePlayback.syncPlayback(current?.videoId?.takeIf { !liveActive && q.intent != PlaybackIntent.STOP },
+                q.onlinePlaybackRequested && direct && !liveActive)
+            prepared.setOnlinePriority(!liveActive && q.intent == PlaybackIntent.PLAY && direct)
             prepared.syncQueue(q)
-            streaming.syncPlayback(current?.videoId?.takeIf { !direct && q.intent == PlaybackIntent.PLAY })
+            streaming.syncPlayback(current?.videoId?.takeIf { !liveActive && !direct && q.intent == PlaybackIntent.PLAY })
             warmNextOnline(snapshot)
             changed(snapshot)
             observers.toList().forEach { it(snapshot) }
@@ -154,7 +170,7 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
     }
     private fun warmNextOnline(snapshot: CoordinatorSnapshot) {
         val queue = snapshot.queueState
-        val next = if (snapshot.status == PlaybackStatus.PLAYING &&
+        val next = if (snapshot.live == null && snapshot.status == PlaybackStatus.PLAYING &&
             !queue.stopAfterCurrent && (queue.onlineQueue.isNotEmpty() || queue.activeOnlineEntry != null)) queue.afterCompletion() else null
         val id = next?.currentItem?.takeIf { next.onlinePlaybackRequested && !next.finished &&
             !it.local && it.videoId != queue.currentItem?.videoId }?.videoId
@@ -173,9 +189,17 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
             }
         }
     }
+    private fun onIptvCatalogChanged() {
+        coordinator.onLiveApprovalChanged()
+        val snapshot = coordinator.currentSnapshot()
+        changed(snapshot)
+        observers.toList().forEach { it(snapshot) }
+    }
     fun observe(observer: (CoordinatorSnapshot) -> Unit) { observers += observer; observer(coordinator.currentSnapshot()) }
     fun unobserve(observer: (CoordinatorSnapshot) -> Unit) { observers -= observer }
     fun close() {
+        iptv.onCatalogChanged = {}
+        iptv.onLiveRevoked = { _, _ -> }
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         handler.removeCallbacksAndMessages(null); server?.stop(); durations.close(); thumbnails.close(); previews.close(); online.close(); onlinePlayback.close(); prepared.setOnlinePriority(false); network.close(); localMedia.close()
         try { coordinator.savePosition() } finally { coordinator.close(); player.release(); scope.cancel(); observers.clear() }

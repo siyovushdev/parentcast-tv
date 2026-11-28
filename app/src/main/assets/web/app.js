@@ -138,7 +138,10 @@ function renderState() {
     byId("playerStatus").textContent = statusNames[state.status] || state.status;
     byId("currentTitle").textContent = state.currentTitle || state.items[state.currentIndex]?.title || "Ролик не выбран";
     const currentItem=state.items[state.currentIndex];
-    if(currentThumbnailId !== currentItem?.videoId) {
+    if(state.live && currentThumbnailId !== null) {
+        currentThumbnailId=null;
+        byId("currentVideo").querySelectorAll?.(".video-thumbnail").forEach(node=>node.remove());
+    } else if(!state.live && currentThumbnailId !== currentItem?.videoId) {
         currentThumbnailId=currentItem?.videoId;
         const container=byId("currentVideo");
         container.querySelectorAll?.(".video-thumbnail").forEach(node=>node.remove());
@@ -166,6 +169,7 @@ function renderState() {
     updateSelectionControls();
     if (typeof renderFamilyState === "function") renderFamilyState();
     if (typeof renderExperience === "function") renderExperience();
+    if (typeof renderIptvLive === "function") renderIptvLive();
 }
 
 function renderPrepared() {
