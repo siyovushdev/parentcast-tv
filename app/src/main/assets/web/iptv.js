@@ -274,6 +274,7 @@ function iptvImportError(error) {
     const code = error?.data?.error;
     const names = {
         EMPTY_IMPORT: "Нет допустимых кандидатов для импорта.",
+        NO_NEW_CHANNELS: "Все найденные детские каналы уже есть в каталоге.",
         BAD_MANUAL_INPUT: "Укажите название, язык и публичный HTTPS HLS URL .m3u8.",
         MULTIPLE_SOURCES: "Выберите только один источник: ссылку или текст/файл M3U.",
         M3U_TOO_LARGE: "M3U превышает 256 КиБ.",
@@ -293,7 +294,7 @@ function iptvImportError(error) {
 }
 async function iptvImportRequest(path, payload) {
     const result = await api(path, "POST", {...payload, idempotencyKey: commandKey()});
-    iptvImportData = result;
+    iptvImportData = {...result, kidsOnly: payload.kidsOnly === true};
     renderIptvImportPreview();
 }
 function iptvImportStreamSelected() {
@@ -353,18 +354,20 @@ function renderIptvImportPreview() {
     byId("iptvImportApply").textContent = data.kind === "M3U" ? "Импортировать выбранное" : "Применить предпросмотр";
     byId("iptvImportApply").disabled = streams === 0;
 }
-async function iptvImportOrgPreview() {
+async function iptvImportOrgPreview(kidsOnly=false) {
     const key = "import-org-preview";
     if (iptvBusy.has(key)) return;
     iptvBusy.add(key);
-    const button = byId("iptvOrgPreview");
+    const button = byId(kidsOnly?"iptvKidsPreview":"iptvOrgPreview");
     const message = byId("iptvOrgPreviewMessage");
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     message.className = "message status";
     message.textContent = "Получаем ограниченный предпросмотр каталога…";
     try {
-        await iptvImportRequest("/api/iptv/import/org-preview", {query: byId("iptvOrgQuery").value.trim(), limit: 200});
+        await iptvImportRequest("/api/iptv/import/org-preview", {
+            query: byId("iptvOrgQuery").value.trim(), limit: kidsOnly?500:200, ...(kidsOnly?{kidsOnly:true}:{})
+        });
         const channels = iptvImportData?.channels || [];
         const streams = channels.reduce((sum, channel) => sum + channel.streams.length, 0);
         if (!streams) {
@@ -421,7 +424,7 @@ async function iptvImportApply() {
         await api("/api/iptv/import/apply", "POST", {
             previewId: iptvImportData.previewId,
             fingerprint: iptvImportData.fingerprint,
-            selected,
+            ...(iptvImportData.kidsOnly && selected.length===iptvImportCheckboxes.length ? {} : {selected}),
             idempotencyKey: commandKey(),
         });
         iptvImportData = null;
@@ -465,7 +468,8 @@ async function iptvImportCancelAll() {
         iptvBusy.delete("import-cancel");
     }
 }
-byId("iptvOrgPreview").addEventListener("click", iptvImportOrgPreview);
+byId("iptvOrgPreview").addEventListener("click",()=>iptvImportOrgPreview());
+byId("iptvKidsPreview").addEventListener("click",()=>iptvImportOrgPreview(true));
 byId("iptvManualPreview").addEventListener("click", iptvImportManualPreview);
 byId("iptvM3uPreview").addEventListener("click", iptvImportM3uPreview);
 byId("iptvImportApply").addEventListener("click", iptvImportApply);

@@ -151,7 +151,8 @@ function renderState() {
     byId("displayMessage").textContent = state.displayReady === false ? "На телевизоре открыт другой экран. Для просмотра откройте ParentCast; очередь и загрузки можно готовить здесь." : "";
     const current = state.currentIndex >= 0 ? state.currentIndex + 1 : 0;
     const activeGroup = (state.groups || []).find(g=>g.id === state.activeGroupId);
-    const repeatLabel = state.programme?.repeatMode === "ONE" ? "Повтор ролика" :
+    const repeatLabel = state.programme?.repeatsLeft === 0 ? "Повторы завершены" :
+        state.programme?.repeatMode === "ONE" ? "Повтор ролика" :
         state.programme?.repeatMode === "PLAYLIST" ? "Повтор плейлиста" : "В конце — остановка";
     byId("queueSummary").textContent = activeGroup
         ? `Плейлист «${activeGroup.name}» · ${state.programme?.onlinePlaylist ? "Онлайн · " : ""}${activeGroup.videoIds.indexOf(currentItem?.videoId)+1}/${activeGroup.videoIds.length} · Позиция ${resumeTime(state.positionMs)} · ${repeatLabel}`

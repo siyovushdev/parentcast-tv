@@ -42,3 +42,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px;pa
 .iptv-import-channel { margin-block: 10px; }
 .iptv-import-stream { display: block; overflow-wrap: anywhere; word-break: break-word; margin-block: 6px; }
 .iptv-import-stream input { margin-inline-end: 8px; }
+
+.playback-volume{display:flex;align-items:center;gap:12px;max-width:480px;margin:12px 0}
+.playback-volume input{flex:1;min-width:0;accent-color:var(--accent)}
+.playback-volume output{min-width:3.5em;text-align:right;font-variant-numeric:tabular-nums}

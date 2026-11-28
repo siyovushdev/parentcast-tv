@@ -145,6 +145,10 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
                 thumbnails.read(id, allowed)
             },
             iptv = IptvApi(iptv, coordinator, dispatcher, epg = iptvEpg),
+            volume = { percent ->
+                if (percent != null) player.volumePercent = percent
+                player.volumePercent
+            },
             iptvImport = IptvImportApi(iptv, dispatcher, orgAdapter::fetch, m3uAdapter::manual,
                 { text, url, query -> if (text != null) m3uAdapter.parse(text, query) else m3uAdapter.fetch(requireNotNull(url), query) }))
         controller = api

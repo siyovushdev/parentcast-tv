@@ -26,7 +26,9 @@ internal class IptvImportApi(
     private val importInFlight = AtomicBoolean(false)
 
     fun orgPreview(json: JSONObject): Pair<Int, String> = previewCall {
-        val query = IptvCatalogQuery(json.optString("query"), json.optInt("limit", 200))
+        val kidsOnly = if (json.has("kidsOnly")) json.get("kidsOnly") as? Boolean
+            ?: throw IllegalArgumentException("kidsOnly") else false
+        val query = IptvCatalogQuery(json.optString("query"), json.optInt("limit", if (kidsOnly) 500 else 200), kidsOnly)
         val approved = dispatcher.call {
             runtime.catalog.channels.flatMap { channel ->
                 channel.approvedStreams.map { LiveStreamSpec(channel.key, it.id, it.url) }
@@ -34,7 +36,12 @@ internal class IptvImportApi(
         }
         val batch = orgSource(query, approved)
         val current = dispatcher.call { runtime.catalog }
-        previews.put(IptvImportKind.IPTV_ORG, current, batch)
+        val additions = if (kidsOnly) {
+            val channels = batch.catalog.channels.filter { current.channel(it.key) == null }
+            if (channels.isEmpty() && batch.catalog.channels.isNotEmpty()) throw IptvImportException("NO_NEW_CHANNELS")
+            batch.copy(catalog = batch.catalog.copy(channels = channels))
+        } else batch
+        previews.put(IptvImportKind.IPTV_ORG, current, additions)
     }
 
     fun manualPreview(json: JSONObject): Pair<Int, String> = previewCall {

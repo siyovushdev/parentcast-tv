@@ -145,4 +145,27 @@ class OnlinePlaylistRepeatTest {
         assertEquals(finalVideo, finalVideo.afterCompletion())
         assertTrue(finalVideo.copy(repeatMode = RepeatMode.OFF).afterCompletion().finished)
     }
+
+    @Test fun finiteRepeatCountsOnlyAdditionalStartsAndSurvivesRestore() {
+        val initial = stored.copy(intent = PlaybackIntent.PLAY)
+            .applyProgramme(ProgrammeCommand.Repeat(RepeatMode.ONE, limit = 2))
+        val repeatedOnce = initial.afterCompletion()
+        assertEquals(first, repeatedOnce.currentItem)
+        assertEquals(1, repeatedOnce.repeatsCompleted)
+        val restored = QueueSnapshotCodec.decode(QueueSnapshotCodec.encode(repeatedOnce))
+        val repeatedTwice = restored.afterCompletion()
+        assertEquals(first, repeatedTwice.currentItem)
+        assertEquals(2, repeatedTwice.repeatsCompleted)
+        assertEquals(outside, repeatedTwice.afterCompletion().currentItem)
+
+        val startGroup = stored.copy(currentIndex = 2, activeGroupId = group.id, intent = PlaybackIntent.PLAY)
+            .applyProgramme(ProgrammeCommand.Repeat(RepeatMode.PLAYLIST, limit = 1))
+        val atEnd = startGroup.afterCompletion()
+        assertEquals(first, atEnd.currentItem)
+        assertEquals(0, atEnd.repeatsCompleted)
+        val loop = atEnd.afterCompletion()
+        assertEquals(second, loop.currentItem)
+        assertEquals(1, loop.repeatsCompleted)
+        assertTrue(loop.afterCompletion().afterCompletion().finished)
+    }
 }

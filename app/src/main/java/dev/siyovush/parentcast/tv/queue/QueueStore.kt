@@ -34,6 +34,8 @@ object QueueSnapshotCodec {
             .put("activeGroupId", state.activeGroupId ?: JSONObject.NULL)
             .put("onlineGroupId", state.onlineGroupId ?: JSONObject.NULL)
             .put("repeatMode", state.repeatMode.name)
+            .put("repeatLimit", state.repeatLimit ?: JSONObject.NULL)
+            .put("repeatsCompleted", state.repeatsCompleted)
             .put("currentIndex", state.currentIndex)
             .put("positionMs", state.positionMs)
             .put("intent", state.intent.name)
@@ -75,6 +77,8 @@ object QueueSnapshotCodec {
             activeGroupId = root.optString("activeGroupId").takeUnless { it.isBlank() || it == "null" },
             onlineGroupId = root.optString("onlineGroupId").takeUnless { it.isBlank() || it == "null" },
             repeatMode = RepeatMode.entries.firstOrNull { it.name == root.optString("repeatMode") } ?: RepeatMode.OFF,
+            repeatLimit = root.opt("repeatLimit") as? Int,
+            repeatsCompleted = root.optInt("repeatsCompleted", 0),
             currentIndex = root.getInt("currentIndex"),
             positionMs = root.getLong("positionMs"),
             intent = PlaybackIntent.valueOf(root.getString("intent")),

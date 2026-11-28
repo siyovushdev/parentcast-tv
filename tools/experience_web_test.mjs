@@ -13,6 +13,7 @@ const storage={storageVersion:1,selectedId:'internal',volumes:[{id:'internal',na
 const clip={previewId:'single-fixture',status:'COMPLETE',videoId:'video000099',title:'Новый <b>ролик</b>',durationSeconds:180,qualities:[{id:'q480',height:480,sizeBytes:10000000},{id:'q720',height:720,sizeBytes:null}]};
 const playlist={previewId:'playlist-fixture',status:'COMPLETE',provider:'YOUTUBE',title:'Уроки',reportedCount:3,entries:[3,1,2].map((n,i)=>({index:i+1,videoId:'video00001'+n,title:'Урок '+n,durationSeconds:60,availability:'AVAILABLE',selectable:true}))};
 let failNext=false,failPreparation=false,rejectFrame=false,lastUndo=null;
+state.volumePercent=100;
 function queueOnline(entry, remove=false) {
   const pending=state.programme.onlineQueue ||= [];
   const exists=e=>e.groupId===entry.groupId&&e.videoId===entry.videoId;
@@ -43,7 +44,7 @@ const server=http.createServer(async(req,res)=>{
   else if(body.action==='FAVORITE_VIDEO')p.videos.find(v=>v.videoId===body.videoId).favorite=body.value;
   else if(body.action==='PLAY_NEXT')p.playNextVideoId=body.videoId;
   else if(body.action==='STOP_AFTER_CURRENT')p.stopAfterCurrent=body.value;
-  else if(body.action==='SET_REPEAT')p.repeatMode=body.mode;
+  else if(body.action==='SET_REPEAT'){p.repeatMode=body.mode;p.repeatLimit=body.limit;p.repeatsLeft=body.limit;}
   else if(['QUEUE_ONLINE','REMOVE_ONLINE'].includes(body.action))queueOnline({videoId:body.videoId||null,groupId:body.groupId||null},body.action==='REMOVE_ONLINE');
   else if(body.action==='REORDER_ONLINE'){
    const entries=body.entries;
@@ -62,6 +63,11 @@ const server=http.createServer(async(req,res)=>{
   changed();result=state;
  }
  else if(pathname==='/api/queue/group-order'){assert.equal(body.queueVersion,state.queueVersion);storeUndo();if(body.groupIds){state.groups=body.groupIds.map(id=>state.groups.find(g=>g.id===id));state.programme.groups=state.groups;}else state.groups.find(g=>g.id===body.groupId).videoIds=body.videoIds;changed();result=state;}
+ else if(pathname==='/api/playback/volume'){
+  assert(Number.isInteger(body.percent)&&body.percent>=0&&body.percent<=100);
+  state.volumePercent=body.percent;
+  result={volumePercent:state.volumePercent};
+ }
  else if(pathname==='/api/queue/group-remove'){assert.equal(body.queueVersion,state.queueVersion);state.groups=state.groups.filter(g=>g.id!==body.groupId);state.programme.groups=state.groups;changed();result=state;}
  else if(pathname==='/api/queue/select'){
   assert.equal(body.queueVersion,state.queueVersion);
@@ -256,6 +262,14 @@ try{
  await click('#experienceOrderSave');
  assert.equal(requests.filter(r=>r.body.action==='REORDER_ONLINE').length,2);
  await ev('byId("experienceDialog").close()');
+ await ev('showFamilyPage("remote");const limitTest=byId("repeatLimit");limitTest.value="3";limitTest.dispatchEvent(new Event("change"))');
+ await wait('state.programme.repeatLimit===3');
+ assert.equal(await ev('byId("repeatRemaining").textContent'),'Осталось повторов 3');
+ await ev('const volumeTest=byId("playbackVolume");volumeTest.value="37";volumeTest.dispatchEvent(new Event("change"))');
+ await wait('state.volumePercent===37&&!byId("playbackVolume").disabled');
+ assert.equal(await ev('byId("playbackVolumeValue").textContent'),'37%');
+ assert.deepEqual([state.currentIndex,state.positionMs,state.intent,state.status,state.playbackGeneration],playingBeforeOrder);
  await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
+ assert.equal(await ev('byId("playbackVolume").closest("label").hidden'),false);
  assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, mouse and touch reorder of the mixed online queue, save/cancel and stale-edit guard, existing playback and import controls. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}

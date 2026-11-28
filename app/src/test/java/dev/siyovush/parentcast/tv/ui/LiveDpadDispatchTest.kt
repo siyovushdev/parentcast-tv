@@ -36,46 +36,39 @@ class LiveDpadDispatchTest {
     private val spec = LiveStreamSpec("channel@SD", "approved", "https://cdn.example/live.m3u8")
 
     @Test
-    fun pauseResumeGetsShortDpadCenterExactlyOnceAndKeepsFocusOnUpdates() {
+    fun shortDpadCenterTogglesPlaybackWithoutTheBottomPanel() {
         val f = Fixture()
-        assertEquals(R.id.livePauseResume, f.focusId())
-        f.activity.findViewById<View>(R.id.liveStop).requestFocus()
-        f.renderActivity()
-        assertEquals(R.id.liveStop, f.focusId())
-
-        f.activity.findViewById<View>(R.id.livePauseResume).requestFocus()
+        assertEquals(3, f.playerChildCount())
         f.clickCenter()
 
         assertEquals(PlaybackIntent.PAUSE, f.coordinator.currentSnapshot().live?.intent)
+        assertEquals(1, f.player.pauseCalls)
+        f.clickCenter()
+        assertEquals(PlaybackIntent.PLAY, f.coordinator.currentSnapshot().live?.intent)
         assertEquals(1, f.player.pauseCalls)
         f.close()
     }
 
     @Test
-    fun stopGetsShortDpadCenterAndReturnsToChannelChooserWithoutAutoplay() {
+    fun backStopsLiveAndReturnsToChannelChooserWithoutAutoplay() {
         val f = Fixture()
-        f.activity.findViewById<View>(R.id.liveStop).requestFocus()
         val stops = f.player.stopCalls
 
-        f.clickCenter()
+        f.activity.onBackPressed()
         f.renderActivity()
 
         assertNull(f.coordinator.currentSnapshot().live)
         assertEquals(PlaybackIntent.STOP, f.coordinator.currentSnapshot().queueState.intent)
         assertEquals(stops + 1, f.player.stopCalls)
         assertEquals(1, f.player.videoCalls.size)
-        assertEquals(View.VISIBLE, f.activity.findViewById<View>(R.id.liveControls).let {
-            f.activity.findViewById<View>(R.id.playerView).visibility
-        }.let { f.childLibraryVisibility() })
+        assertEquals(View.VISIBLE, f.childLibraryVisibility())
         f.close()
     }
 
     @Test
-    fun explicitReturnGetsShortDpadCenterAndRestoresPreviousVideoOnce() {
+    fun explicitReturnStillRestoresPreviousVideoOnce() {
         val f = Fixture()
-        f.activity.findViewById<View>(R.id.liveReturnVideo).requestFocus()
-
-        f.clickCenter()
+        f.coordinator.stopLive()
 
         assertNull(f.coordinator.currentSnapshot().live)
         assertEquals(PlaybackIntent.PLAY, f.coordinator.currentSnapshot().queueState.intent)
@@ -89,7 +82,6 @@ class LiveDpadDispatchTest {
     @Test
     fun longPressOpensParentGateWithoutInvokingFocusedButton() {
         val f = Fixture()
-        f.activity.findViewById<View>(R.id.livePauseResume).requestFocus()
 
         f.longPressCenter()
 
@@ -124,9 +116,6 @@ class LiveDpadDispatchTest {
             }
             root.addView(library, android.widget.FrameLayout.LayoutParams(-1, -1))
             setField("childLibrary", library)
-            setField("liveControls", root.findViewById(R.id.liveControls))
-            setField("liveTitle", root.findViewById(R.id.liveTitle))
-            setField("livePauseResume", root.findViewById(R.id.livePauseResume))
             setField("playerStatus", root.findViewById(R.id.playerStatus))
             setField("debugStatus", android.widget.TextView(activity))
             setField("storageWarning", android.widget.TextView(activity))
@@ -153,9 +142,6 @@ class LiveDpadDispatchTest {
                 },
                 dev.siyovush.parentcast.tv.web.AtomicTokenStore(java.io.File.createTempFile("dpad", "tokens")),
             ))
-            root.findViewById<android.widget.Button>(R.id.livePauseResume).setOnClickListener { coordinator.pauseResume() }
-            root.findViewById<android.widget.Button>(R.id.liveStop).setOnClickListener { coordinator.stop() }
-            root.findViewById<android.widget.Button>(R.id.liveReturnVideo).setOnClickListener { coordinator.stopLive() }
             renderActivity()
         }
 
@@ -189,9 +175,9 @@ class LiveDpadDispatchTest {
             it.get(activity)
         }
 
-        fun focusId(): Int? = MainActivity::class.java.getDeclaredField("playerRoot").let {
+        fun playerChildCount(): Int = MainActivity::class.java.getDeclaredField("playerRoot").let {
             it.isAccessible = true
-            (it.get(activity) as View).findFocus()?.id
+            (it.get(activity) as android.view.ViewGroup).childCount
         }
 
         fun childLibraryVisibility(): Int = MainActivity::class.java.getDeclaredField("childLibrary").let {

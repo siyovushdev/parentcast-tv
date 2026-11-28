@@ -9,10 +9,11 @@ enum class IptvChangeType { ADDED, UPDATED, REMOVED }
 data class IptvCatalogQuery(
     val search: String = "",
     val limit: Int = 200,
+    val kidsOnly: Boolean = false,
 ) {
     init {
         require(search.length <= 200 && !search.any(Character::isISOControl))
-        require(limit in 1..200)
+        require(limit in 1..(if (kidsOnly) 500 else 200))
     }
 
     fun matches(channel: IptvChannel): Boolean {

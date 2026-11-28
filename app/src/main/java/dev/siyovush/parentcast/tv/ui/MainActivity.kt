@@ -67,9 +67,6 @@ open class MainActivity : Activity() {
     private var childBrowseRequested = false
     private lateinit var debugRoot: View
     private lateinit var playerStatus: TextView
-    private lateinit var liveControls: View
-    private lateinit var liveTitle: TextView
-    private lateinit var livePauseResume: Button
     private lateinit var debugStatus: TextView
     private lateinit var storageWarning: TextView
     private lateinit var currentItem: TextView
@@ -166,12 +163,6 @@ open class MainActivity : Activity() {
         (playerRoot as android.widget.FrameLayout).addView(childLibrary,android.widget.FrameLayout.LayoutParams(-1,-1))
         debugRoot = layoutInflater.inflate(R.layout.activity_debug, null)
         playerStatus = playerRoot.findViewById(R.id.playerStatus)
-        liveControls = playerRoot.findViewById(R.id.liveControls)
-        liveTitle = playerRoot.findViewById(R.id.liveTitle)
-        livePauseResume = playerRoot.findViewById(R.id.livePauseResume)
-        livePauseResume.setOnClickListener { coordinator.pauseResume() }
-        playerRoot.findViewById<Button>(R.id.liveStop).setOnClickListener { coordinator.stop() }
-        playerRoot.findViewById<Button>(R.id.liveReturnVideo).setOnClickListener { coordinator.stopLive() }
         debugStatus = debugRoot.findViewById(R.id.debugStatus)
         storageWarning = debugRoot.findViewById(R.id.storageWarning)
         currentItem = debugRoot.findViewById(R.id.currentItem)
@@ -272,6 +263,10 @@ open class MainActivity : Activity() {
         if (retired || !ownerReady) return true
         if (debugVisible && !parentGate.authorized()) { showPlayer(); return true }
         if (!debugVisible && parentDialog == null) {
+            if (latestSnapshot.live != null && event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
+                if (event.action == KeyEvent.ACTION_UP) coordinator.stop()
+                return true
+            }
             if (event.keyCode in setOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_CENTER)) {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     if (event.isLongPress) {
@@ -283,9 +278,8 @@ open class MainActivity : Activity() {
                     heldParentKey = null; handler.removeCallbacks(parentHold)
                     if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && childLibrary.visibility==View.VISIBLE) {
                         childLibrary.findFocus()?.performClick()
-                    } else if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && latestSnapshot.live!=null && liveControls.visibility==View.VISIBLE) {
-                        val focus=playerRoot.findFocus()
-                        if(focus?.id in LIVE_BUTTON_IDS)focus.performClick()
+                    } else if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && latestSnapshot.live!=null) {
+                        coordinator.pauseResume()
                     }
                 }
                 return true
@@ -334,6 +328,7 @@ open class MainActivity : Activity() {
     private fun handleParentBack() {
         if (!ownerReady) return
         if (parentDialog != null) parentDialog?.dismiss() else if (debugVisible) showPlayer()
+        else if (latestSnapshot.live != null) coordinator.stop()
         else if(latestSnapshot.live == null && (latestSnapshot.queueState.childScreen.enabled || hasApprovedChannels())) {
             if(childLibrary.visibility==View.VISIBLE) {
                 if(latestSnapshot.queueState.currentItem!=null && latestSnapshot.queueState.intent!=dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP) {
@@ -755,24 +750,6 @@ open class MainActivity : Activity() {
         playerStatus.text = playerMessage.orEmpty()
 
         val live = snapshot.live
-        val liveControlsWereVisible = liveControls.visibility == View.VISIBLE
-        val focusedBefore = playerRoot.findFocus()?.id
-        liveControls.visibility = if (live == null) View.GONE else View.VISIBLE
-        if (live != null) {
-            val channelName = serviceRuntime?.iptv?.catalog?.channel(live.spec.channelKey)?.name ?: live.spec.channelKey
-            liveTitle.text = buildString {
-                append("Прямой эфир: ");append(channelName)
-                append("\n");append(debugStatusText(snapshot))
-                if (snapshot.diagnostics.isNotBlank()) { append("\n");append(snapshot.diagnostics) }
-                if (snapshot.error != null) { append("\n");append(errorStatusText(snapshot)) }
-            }
-            livePauseResume.text = if (live.intent == dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY) "Пауза" else "Смотреть"
-        }
-        if (live != null && !liveControlsWereVisible) {
-            livePauseResume.requestFocus()
-        } else if (live == null && liveControlsWereVisible && focusedBefore in LIVE_BUTTON_IDS) {
-            playerRoot.findViewById<View>(R.id.playerView).requestFocus()
-        }
 
         debugStatus.text = debugStatusText(snapshot)
         renderSessionStatus()
@@ -910,6 +887,5 @@ open class MainActivity : Activity() {
         private var activeActivity: WeakReference<MainActivity>? = null
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val PANEL_PORT = 8765
-        private val LIVE_BUTTON_IDS = setOf(R.id.livePauseResume, R.id.liveStop, R.id.liveReturnVideo)
     }
 }

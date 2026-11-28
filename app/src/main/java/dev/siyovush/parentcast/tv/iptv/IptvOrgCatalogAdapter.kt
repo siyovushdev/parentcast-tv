@@ -70,6 +70,7 @@ class IptvOrgCatalogAdapter(
                     network = record.text("network"),
                     country = record.text("country"),
                     categories = record.strings("categories"),
+                    notMarkedAdult = record["is_nsfw"] == false,
                     website = record.text("website").takeIf(::safeHttpsUrl),
                 )
             }
@@ -111,7 +112,9 @@ class IptvOrgCatalogAdapter(
         }
         val comparator = compareBy<IptvChannel> { it.name.lowercase() }.thenBy { it.key }
         val candidates = PriorityQueue<IptvChannel>(query.limit, comparator.reversed())
+        var matchingFeeds = 0
         fun offer(channel: IptvChannel) {
+            matchingFeeds++
             if (candidates.size < query.limit) candidates.add(channel)
             else if (comparator.compare(channel, candidates.peek()) < 0) {
                 candidates.poll()
@@ -127,6 +130,7 @@ class IptvOrgCatalogAdapter(
                 issues.add("CHANNEL_METADATA_MISSING", key, "Канал пропущен: нет записи channels.json")
                 return@forEach
             }
+            if (query.kidsOnly && (!metadata.notMarkedAdult || "kids" !in metadata.categories)) return@forEach
             if (metadata.closed) {
                 issues.add("CHANNEL_CLOSED", key, "Канал закрыт в источнике")
                 return@forEach
@@ -170,6 +174,8 @@ class IptvOrgCatalogAdapter(
             if (channel != null && query.matches(channel)) offer(channel)
         }
         val limited = candidates.sortedWith(comparator)
+        if (query.kidsOnly && matchingFeeds > query.limit)
+            issues.add("CATALOG_LIMIT", null, "Найдено $matchingFeeds записей. Показано ${query.limit}. Уточните запрос, чтобы увидеть остальные.")
         if (limited.isEmpty()) issues.add("EMPTY_IMPORT", null, "По запросу не найдено допустимых кандидатов")
         return IptvImportBatch(IptvCatalog(limited), issues.items)
     }
@@ -180,6 +186,7 @@ class IptvOrgCatalogAdapter(
         val network: String,
         val country: String,
         val categories: List<String>,
+        val notMarkedAdult: Boolean,
         val website: String?,
     )
 

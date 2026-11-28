@@ -42,8 +42,18 @@ class Media3PlaybackPlayer(
     private var activeLive: dev.siyovush.parentcast.tv.iptv.LiveStreamSpec? = null
     private var hasRenderedFirstFrame = false
     private var rebufferCount = 0
+    private val audioSettings = this.context.getSharedPreferences("playback_audio", android.content.Context.MODE_PRIVATE)
+
+    var volumePercent: Int
+        get() = audioSettings.getInt("volume_percent", 100).coerceIn(0, 100)
+        set(percent) {
+            require(percent in 0..100)
+            player.volume = percent / 100f
+            audioSettings.edit().putInt("volume_percent", percent).apply()
+        }
 
     init {
+        player.volume = volumePercent / 100f
         player.setAudioAttributes(
             AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)

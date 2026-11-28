@@ -78,6 +78,32 @@ class IptvOrgCatalogAdapterTest {
     }
 
     @Test
+    fun kidsDiscoveryUsesExactCategoryAndExplicitAdultFlag() {
+        val batch = adapter.parse(
+            """
+            [
+              {"id":"kids","name":"Kids","categories":["kids"],"is_nsfw":false},
+              {"id":"news","name":"Kids News","categories":["news"],"is_nsfw":false},
+              {"id":"adult","name":"Wrong category","categories":["kids"],"is_nsfw":true},
+              {"id":"unknown","name":"Unclassified","categories":["kids"]}
+            ]
+            """.trimIndent(),
+            """[{"channel":"kids","id":"SD"},{"channel":"news","id":"SD"},{"channel":"adult","id":"SD"},{"channel":"unknown","id":"SD"}]""",
+            """[
+              {"channel":"kids","feed":"SD","url":"https://cdn.example/kids.m3u8"},
+              {"channel":"news","feed":"SD","url":"https://cdn.example/news.m3u8"},
+              {"channel":"adult","feed":"SD","url":"https://cdn.example/adult.m3u8"},
+              {"channel":"unknown","feed":"SD","url":"https://cdn.example/unknown.m3u8"}
+            ]""",
+            "[]",
+            IptvCatalogQuery(limit = 500, kidsOnly = true),
+        )
+        val found = batch.catalog.channels.single()
+        assertEquals("kids@SD", found.key)
+        assertFalse(found.childVisible)
+    }
+
+    @Test
     fun emptyAndInvalidFeedsNeverBecomeSuccessfulCatalog() {
         val batch = adapter.parse("[]", "[]", "[]", "[]", IptvCatalogQuery())
         assertTrue(batch.catalog.channels.isEmpty())

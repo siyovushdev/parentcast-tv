@@ -47,6 +47,7 @@ internal class ApiController(
     private val streamingState: ((CoordinatorSnapshot, StorageAvailability?) -> JSONObject)? = null,
     private val iptv: IptvApi? = null,
     private val iptvImport: IptvImportApi? = null,
+    private val volume: ((Int?) -> Int)? = null,
 ) {
     private class CommandLock(var users:Int=0)
     private val commandLocks=mutableMapOf<String,CommandLock>()
@@ -217,6 +218,15 @@ internal class ApiController(
                 }catch(_:IllegalArgumentException){badRequest()}catch(_:org.json.JSONException){badRequest()}
             }
             "/api/playback" -> mutation(request, device) { json -> playback(json) }
+            "/api/playback/volume" -> mutation(request, device) { json ->
+                val percent = json.opt("percent") as? Int
+                val control = volume
+                when {
+                    control == null -> 404 to error("NOT_FOUND")
+                    percent == null || percent !in 0..100 -> badRequest()
+                    else -> 200 to JSONObject().put("volumePercent", dispatcher.call { control(percent) }).toString()
+                }
+            }
             "/api/queue/delete" -> mutation(request, device) { json -> deletePending(json) }
             "/api/queue/move" -> mutation(request, device) { json -> movePending(json) }
             "/api/queue/select" -> mutation(request, device) { json ->
@@ -311,7 +321,7 @@ internal class ApiController(
     }
 
     private fun mutateLocked(request:ApiRequest,json:JSONObject,storageKey:String,action:(JSONObject)->Pair<Int,String>):ApiResponse {
-        val fingerprint = if (online?.handles(request.path)==true || playlists?.handles(request.path) == true || localMedia?.handles(request.path)==true || request.path.startsWith("/api/iptv/") || request.path in setOf("/api/queue/add", "/api/prepared", "/api/storage", "/api/programme", "/api/covers/frame", "/api/queue/clear-all", "/api/queue/reorder", "/api/queue/select", "/api/queue/group-order", "/api/queue/group-remove")) requestFingerprint(json) else null
+        val fingerprint = if (online?.handles(request.path)==true || playlists?.handles(request.path) == true || localMedia?.handles(request.path)==true || request.path.startsWith("/api/iptv/") || request.path in setOf("/api/queue/add", "/api/playback/volume", "/api/prepared", "/api/storage", "/api/programme", "/api/covers/frame", "/api/queue/clear-all", "/api/queue/reorder", "/api/queue/select", "/api/queue/group-order", "/api/queue/group-remove")) requestFingerprint(json) else null
         val previewPath = request.path in setOf("/api/iptv/import/org-preview", "/api/iptv/import/manual-preview", "/api/iptv/import/m3u-preview")
         idempotencyStore.get(storageKey)?.let {
             val legacyAdd = request.path == "/api/queue/add" && it.requestFingerprint == null
@@ -445,6 +455,7 @@ internal class ApiController(
         val snapshot = dispatcher.call { coordinator.currentSnapshot() }
         val storage=prepared?.storageAvailability()
         return snapshotJson(snapshot,storage).apply {
+            volume?.let { put("volumePercent", it(null)) }
             programme?.let { put("programme",it.state(snapshot)) }
             prepared?.let { put("prepared", it.state(checkNotNull(storage))) }
             streamingState?.let { put("streaming",it(snapshot,storage)) }

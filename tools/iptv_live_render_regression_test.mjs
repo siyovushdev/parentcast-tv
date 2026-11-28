@@ -22,6 +22,7 @@ function fixture() {
   const byId = id => {
     if (!elements.has(id)) elements.set(id, {
       hidden: false, disabled: false, textContent: '', dataset: {},
+      closest: () => ({hidden: false}),
       querySelectorAll: () => [], querySelector: () => ({disabled: false, textContent: ''}),
     });
     return elements.get(id);

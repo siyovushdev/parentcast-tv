@@ -650,7 +650,7 @@ class PlaybackCoordinator(
         val now=System.currentTimeMillis();val receipts=state.batchReceipts.filter { now-it.createdAtMs<=86_400_000 }
         if(receipts.size>=1000)return BatchAddResult.RECEIPT_LIMIT
         var updated=captureProgress(state).copy(currentIndex=index,activeGroupId=groupId,positionMs=positionMs,intent=if(play)PlaybackIntent.PLAY else PlaybackIntent.STOP,
-            onlineGroupId=groupId.takeIf { onlinePlaylist },activeOnlineEntry=null,
+            onlineGroupId=groupId.takeIf { onlinePlaylist },activeOnlineEntry=null,repeatsCompleted=0,
             finished=false,playNext=null,version=state.version+1,batchReceipts=receipts+BatchReceipt(key,fingerprint,now))
         try {updated = commitState(updated)} catch (_:Exception){return BatchAddResult.STORAGE_ERROR}
         if(liveSpec!=null)discardLive()
