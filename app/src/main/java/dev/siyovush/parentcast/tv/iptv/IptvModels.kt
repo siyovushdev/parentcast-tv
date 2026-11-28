@@ -71,6 +71,7 @@ data class IptvChannel(
     }
 
     val key: String get() = "$id@$feedId"
+    val russianLanguage: Boolean get() = language == "ru" || language == "rus"
 
     val approvedStreams: List<IptvStream> get() = streams.filter(IptvStream::approved)
 
@@ -94,7 +95,9 @@ data class IptvCatalog(
         require(channels.map(IptvChannel::key).distinct().size == channels.size)
     }
 
-    val childVisibleChannels: List<IptvChannel> get() = channels.filter(IptvChannel::childVisible)
+    val televisionOrder: List<IptvChannel> get() = channels.sortedByDescending(IptvChannel::russianLanguage)
+
+    val childVisibleChannels: List<IptvChannel> get() = televisionOrder.filter(IptvChannel::childVisible)
 
     fun channel(key: String): IptvChannel? = channels.find { it.key == key }
 
@@ -141,10 +144,16 @@ data class IptvCatalog(
 
     fun moveChannel(key: String, moveUp: Boolean): IptvCatalog {
         val index = channels.indexOfFirst { it.key == key }
-        val otherIndex = if (moveUp) index - 1 else index + 1
-        if (index < 0 || otherIndex !in channels.indices) return this
+        if (index < 0) return this
+        val channel = channels[index]
+        val positions = if (moveUp) index - 1 downTo 0 else index + 1 until channels.size
+        val otherIndex = positions.firstOrNull { channels[it].russianLanguage == channel.russianLanguage }
+            ?: return this
         return copy(
-            channels = channels.toMutableList().apply { add(otherIndex, removeAt(index)) },
+            channels = channels.toMutableList().apply {
+                this[index] = this[otherIndex]
+                this[otherIndex] = channel
+            },
         )
     }
 

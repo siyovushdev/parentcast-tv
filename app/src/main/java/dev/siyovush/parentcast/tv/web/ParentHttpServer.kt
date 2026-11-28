@@ -15,7 +15,7 @@ internal class ParentHttpServer(
         }
         val hasBody = session.method == NanoHTTPD.Method.POST || session.method == NanoHTTPD.Method.PUT
         val length = session.headers["content-length"]?.toLongOrNull()
-        val bodyLimit = if (session.uri == "/api/iptv/import/m3u-preview") M3U_PREVIEW_BODY_LIMIT else 65_536
+        val bodyLimit = requestBodyLimit(session.uri)
         val tooLarge = hasBody && (
             length == null || length < 0 || length > bodyLimit || session.headers.containsKey("transfer-encoding")
             )

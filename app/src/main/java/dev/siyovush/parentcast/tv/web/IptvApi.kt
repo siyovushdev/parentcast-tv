@@ -49,6 +49,22 @@ internal class IptvApi(
         mutationResult(runtime.approve(spec))
     }
 
+    fun approveSelected(json: JSONObject): Pair<Int, String> {
+        val specs = try {
+            val entries = json.getJSONArray("streams")
+            require(entries.length() in 1..100)
+            List(entries.length()) { index ->
+                val entry = entries.getJSONObject(index)
+                LiveStreamSpec(entry.get("channelKey") as String, entry.get("streamId") as String, entry.get("url") as String)
+            }.toSet().also { require(it.size == entries.length()) }
+        } catch (_: Exception) {
+            return badRequest()
+        }
+        return mutationResult(runtime.approveAll(specs)) {
+            JSONObject().put("approved", specs.count(runtime::isApproved)).toString()
+        }
+    }
+
     fun revoke(json: JSONObject): Pair<Int, String> = withSpec(json) { spec ->
         mutationResult(runtime.revoke(spec))
     }
@@ -133,8 +149,8 @@ internal class IptvApi(
         }
     }
 
-    private fun mutationResult(result: IptvWriteResult): Pair<Int, String> = when (result) {
-        IptvWriteResult.APPLIED, IptvWriteResult.UNCHANGED -> 200 to catalogBody()
+    private fun mutationResult(result: IptvWriteResult, successBody: () -> String = ::catalogBody): Pair<Int, String> = when (result) {
+        IptvWriteResult.APPLIED, IptvWriteResult.UNCHANGED -> 200 to successBody()
         IptvWriteResult.NOT_FOUND -> 404 to error("STREAM_OR_CHANNEL_NOT_FOUND")
         IptvWriteResult.STORAGE_ERROR -> 503 to error("CATALOG_STORAGE_ERROR")
         IptvWriteResult.CONFLICT -> 409 to error("CATALOG_CONFLICT")
@@ -142,7 +158,7 @@ internal class IptvApi(
 
     private fun catalogBody(): String = dispatcher.call {
         val channels = JSONArray()
-        runtime.catalog.channels.forEach { channel ->
+        runtime.catalog.televisionOrder.forEach { channel ->
             channels.put(iptvChannelJson(channel, epg?.channelJson(channel.key)))
         }
         JSONObject()

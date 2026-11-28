@@ -114,20 +114,23 @@ class IptvRuntime(
         writeLocked(current, updated, failClosed = false)
     }
 
-    fun approve(spec: LiveStreamSpec): IptvWriteResult = synchronized(storageLock) {
+    fun approve(spec: LiveStreamSpec): IptvWriteResult = approveAll(setOf(spec))
+
+    fun approveAll(specs: Set<LiveStreamSpec>): IptvWriteResult = synchronized(storageLock) {
         val current = state
         if (current.loadError != null) return@synchronized IptvWriteResult.STORAGE_ERROR
-        if (spec !in current.pendingRevokes && current.catalog.approvedStream(spec) != null) {
-            return@synchronized IptvWriteResult.UNCHANGED
+        if (specs.any { spec ->
+                current.catalog.channel(spec.channelKey)?.streams?.any {
+                    it.id == spec.streamId && it.url == spec.url
+                } != true
+            }) return@synchronized IptvWriteResult.NOT_FOUND
+        val updated = specs.fold(current.catalog) { catalog, spec ->
+            catalog.approveStream(spec.channelKey, spec.streamId, spec.url)
         }
-        val exists = current.catalog.channel(spec.channelKey)?.streams?.any {
-            it.id == spec.streamId && it.url == spec.url
-        } == true
-        if (!exists) return@synchronized IptvWriteResult.NOT_FOUND
         writeLocked(
             current,
-            current.catalog.approveStream(spec.channelKey, spec.streamId, spec.url),
-            clearPendingRevoke = spec,
+            updated,
+            clearPendingRevokes = specs.intersect(current.pendingRevokes),
         )
     }
 
@@ -161,7 +164,7 @@ class IptvRuntime(
                 else -> writeLocked(
                     current,
                     current.catalog.revokeStream(spec.channelKey, spec.streamId, spec.url),
-                    clearPendingRevoke = spec,
+                    clearPendingRevokes = setOf(spec),
                 )
             }
         }
@@ -234,22 +237,18 @@ class IptvRuntime(
         base: IptvRuntimeState,
         updated: IptvCatalog,
         failClosed: Boolean = true,
-        clearPendingRevoke: LiveStreamSpec? = null,
+        clearPendingRevokes: Set<LiveStreamSpec> = emptySet(),
     ): IptvWriteResult {
         if (base.loadError != null) return IptvWriteResult.STORAGE_ERROR
-        if (updated == base.catalog && clearPendingRevoke == null) return IptvWriteResult.UNCHANGED
+        if (updated == base.catalog && clearPendingRevokes.isEmpty()) return IptvWriteResult.UNCHANGED
         return try {
             store.write(updated)
             synchronized(stateLock) {
                 val current = state
-                val pending = if (clearPendingRevoke != null &&
-                    current.revocationGenerations[clearPendingRevoke] ==
-                    base.revocationGenerations[clearPendingRevoke]
-                ) {
-                    current.pendingRevokes - clearPendingRevoke
-                } else {
-                    current.pendingRevokes
+                val cleared = clearPendingRevokes.filter { spec ->
+                    current.revocationGenerations[spec] == base.revocationGenerations[spec]
                 }
+                val pending = current.pendingRevokes - cleared.toSet()
                 state = current.copy(
                     catalog = updated.withoutPending(pending),
                     loadError = null,

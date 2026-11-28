@@ -3,6 +3,8 @@
 let iptvCatalog = null;
 let iptvLoading = false;
 const iptvBusy = new Set();
+const iptvApprovalSelection = new Map();
+const iptvApprovalLimit = 100;
 const iptvOriginNames = {IPTV_ORG: "IPTV-org", OFFICIAL: "Официальный источник", MANUAL: "Добавлен вручную"};
 const iptvAdsNames = {AD_FREE_CLAIMED: "вещатель заявляет без рекламы", ADS_PRESENT: "реклама есть", UNKNOWN: "реклама неизвестна"};
 const iptvAvailabilityNames = {UNCHECKED: "не проверено", AVAILABLE: "плейлист доступен", UNAVAILABLE: "проверка не прошла"};
@@ -20,7 +22,75 @@ function iptvButton(text, action, className = "secondary") {
     return button;
 }
 function iptvApproved(channel) { return channel.streams.some(stream => stream.approved); }
+function iptvRussian(channel) { return channel.language === "ru" || channel.language === "rus"; }
 function iptvSpec(channel, stream) { return {channelKey: channel.key, streamId: stream.id, url: stream.url}; }
+function iptvApprovalKey(spec) { return JSON.stringify([spec.channelKey, spec.streamId, spec.url]); }
+
+function renderIptvApprovalToolbar() {
+    const streams = [...iptvApprovalSelection.values()];
+    const channels = new Set(streams.map(spec => spec.channelKey)).size;
+    const disabled = streams.length === 0 || iptvBusy.has("bulk-approve");
+    byId("iptvApproveSelected").disabled = disabled;
+    byId("iptvClearApprovalSelection").disabled = disabled;
+    byId("iptvApprovalCount").textContent = streams.length ? `Каналов выбрано ${channels} · потоков ${streams.length}` : "";
+}
+
+function iptvApprovalCheckbox(channel, stream, caption) {
+    const spec = iptvSpec(channel, stream);
+    const key = iptvApprovalKey(spec);
+    const label = iptvNode("label", "checkbox-label iptv-approval-choice");
+    const checkbox = iptvNode("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = iptvApprovalSelection.has(key);
+    checkbox.disabled = iptvBusy.has("bulk-approve");
+    checkbox.setAttribute("aria-label", `Добавить к одобрению ${channel.name} · ${stream.label || stream.id}`);
+    checkbox.addEventListener("change", () => {
+        const message = byId("iptvApprovalMessage");
+        if (checkbox.checked && iptvApprovalSelection.size >= iptvApprovalLimit) {
+            checkbox.checked = false;
+            message.textContent = `За один раз можно одобрить до ${iptvApprovalLimit} потоков.`;
+            return;
+        }
+        if (checkbox.checked) iptvApprovalSelection.set(key, spec);
+        else iptvApprovalSelection.delete(key);
+        message.textContent = "";
+        renderIptvApprovalToolbar();
+    });
+    label.append(checkbox, document.createTextNode(caption));
+    return label;
+}
+
+async function approveIptvSelection() {
+    const streams = [...iptvApprovalSelection.values()];
+    const session = device;
+    if (!session || !streams.length || iptvBusy.has("bulk-approve")) return;
+    iptvBusy.add("bulk-approve");
+    const message = byId("iptvApprovalMessage");
+    message.textContent = "Сохраняем разрешения…";
+    renderIptvCatalog();
+    try {
+        const result = await api("/api/iptv/approve-selected", "POST", {streams, idempotencyKey: commandKey()});
+        if (device !== session) return;
+        if (result.approved === streams.length) iptvApprovalSelection.clear();
+        await refreshIptvCatalog();
+        if (device === session) message.textContent = `Разрешено потоков ${result.approved} из ${streams.length}. Каналы доступны на ТВ.`;
+    } catch (error) {
+        if (device === session) {
+            message.textContent = iptvError(error);
+            await refreshIptvCatalog();
+        }
+    } finally {
+        iptvBusy.delete("bulk-approve");
+        if (device === session) renderIptvCatalog();
+    }
+}
+
+function clearIptvApprovalSelection() {
+    iptvApprovalSelection.clear();
+    if (!device) iptvCatalog = null;
+    byId("iptvApprovalMessage").textContent = "";
+    renderIptvCatalog();
+}
 function iptvProgrammeTime(programme) {
     const options = {hour: "2-digit", minute: "2-digit"};
     return `${new Date(programme.startMs).toLocaleTimeString([], options)}–${new Date(programme.stopMs).toLocaleTimeString([], options)}`;
@@ -134,7 +204,7 @@ function iptvSortedChannels() {
     if (sort === "name") channels = channels.slice().sort((a, b) => a.name.localeCompare(b.name, "ru"));
     if (sort === "language") channels = channels.slice().sort((a, b) => a.language.localeCompare(b.language) || a.name.localeCompare(b.name, "ru"));
     if (sort === "favorite") channels = channels.slice().sort((a, b) => Number(b.favorite) - Number(a.favorite));
-    return channels;
+    return channels.sort((a, b) => Number(iptvRussian(b)) - Number(iptvRussian(a)));
 }
 function iptvStreamRow(channel, stream) {
     const row = iptvNode("div", "iptv-stream");
@@ -147,6 +217,9 @@ function iptvStreamRow(channel, stream) {
     if (stream.check) row.append(iptvNode("p", "muted small", stream.check.evidence));
     if (stream.nexusCheck) row.append(iptvNode("p", "muted small", stream.nexusCheck.evidence));
     const actions = iptvNode("div", "controls");
+    if (!approved && channel.streams.length > 1) {
+        actions.append(iptvApprovalCheckbox(channel, stream, "Выбрать этот поток"));
+    }
     actions.append(iptvButton(approved ? "Отозвать разрешение" : "Разрешить ребёнку", () => {
         const path = approved ? "/api/iptv/revoke" : "/api/iptv/approve";
         iptvCommand(path, iptvSpec(channel, stream), approved ? "Разрешение отозвано. Если эфир был активен, он остановлен." : "Поток разрешён ребёнку.");
@@ -195,11 +268,14 @@ function iptvChannelCard(channel) {
     favorite.setAttribute("aria-pressed", String(channel.favorite));
     head.append(favorite);
     card.append(head);
+    if (channel.streams.length === 1 && !channel.streams[0].approved) {
+        card.append(iptvApprovalCheckbox(channel, channel.streams[0], "Выбрать канал"));
+    }
     if (channel.description) card.append(iptvNode("p", "muted", channel.description));
     if (channel.sourceUrl) card.append(iptvNode("p", "muted small", "Источник: " + channel.sourceUrl));
     card.append(iptvNode("p", "iptv-epg", iptvEpgText(channel.epg)));
     const order = iptvNode("div", "controls");
-    const channels = iptvCatalog.channels;
+    const channels = iptvCatalog.channels.filter(item => iptvRussian(item) === iptvRussian(channel));
     const index = channels.findIndex(item => item.key === channel.key);
     const up = iptvButton("↑ Выше", () => iptvCommand("/api/iptv/move", {channelKey: channel.key, direction: "UP"}, "Порядок каналов сохранён."));
     up.disabled = index <= 0;
@@ -233,6 +309,14 @@ function iptvChannelCard(channel) {
 function renderIptvCatalog() {
     const container = byId("iptvChannels");
     container.replaceChildren();
+    if (iptvApprovalSelection.size && iptvCatalog) {
+        const available = new Set(iptvCatalog.channels.flatMap(channel =>
+            channel.streams.filter(stream => !stream.approved).map(stream => iptvApprovalKey(iptvSpec(channel, stream)))));
+        for (const key of iptvApprovalSelection.keys()) {
+            if (!available.has(key)) iptvApprovalSelection.delete(key);
+        }
+    }
+    renderIptvApprovalToolbar();
     if (!iptvCatalog) {
         container.append(iptvNode("p", "muted", "Загружаем каналы…"));
         return;
@@ -255,6 +339,8 @@ function renderIptvCatalog() {
 }
 
 byId("iptvSearch").addEventListener("input", renderIptvCatalog);
+byId("iptvApproveSelected").addEventListener("click", approveIptvSelection);
+byId("iptvClearApprovalSelection").addEventListener("click", clearIptvApprovalSelection);
 byId("iptvFilter").addEventListener("change", renderIptvCatalog);
 byId("iptvSort").addEventListener("change", renderIptvCatalog);
 byId("iptvRefresh").addEventListener("click", refreshIptvCatalog);

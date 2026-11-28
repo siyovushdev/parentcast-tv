@@ -27,6 +27,7 @@ import dev.siyovush.parentcast.tv.youtube.StreamSpec
 import dev.siyovush.parentcast.tv.youtube.YouTubeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,6 +57,41 @@ class IptvControllerSecurityTest {
         assertFalse(f.runtime.isApproved(specA))
         val catalog = JSONObject(f.controller.handle(f.request("GET", "/api/iptv/catalog", f.auth(token))).body)
         assertTrue(catalog.getJSONArray("channels").getJSONObject(0).getJSONArray("streams").getJSONObject(0).getBoolean("approved").not())
+    }
+
+    @Test
+    fun selectedStreamsAreApprovedAtomicallyWithoutStartingPlayback() {
+        val f = Fixture()
+        val token = f.pair()
+        val path = "/api/iptv/approve-selected"
+        fun payload(key: String, vararg specs: LiveStreamSpec): String = JSONObject()
+            .put("idempotencyKey", key)
+            .put("streams", JSONArray(specs.map { spec ->
+                JSONObject().put("channelKey", spec.channelKey).put("streamId", spec.streamId).put("url", spec.url)
+            })).toString()
+        fun post(body: String, headers: Map<String, String> = f.auth(token)) =
+            f.controller.handle(f.request("POST", path, headers, body))
+        val selected = payload("approve-selected", specA, specB)
+        val before = f.coordinator.currentSnapshot()
+        var changes = 0
+        f.runtime.onCatalogChanged = { changes++; f.coordinator.onLiveApprovalChanged() }
+        assertEquals(401, post(selected, f.auth(null)).code)
+        assertEquals(403, post(selected, f.auth(token) + ("origin" to "http://evil.test")).code)
+        assertEquals(400, post(payload("duplicate-selected", specA, specA)).code)
+        assertEquals(404, post(payload("stale-selected", specA, specB.copy(url = "https://cdn.example/stale.m3u8"))).code)
+        assertTrue(f.store.read().childVisibleChannels.isEmpty())
+        assertEquals(0, changes)
+
+        val result = post(selected)
+        assertEquals(200, result.code)
+        assertEquals(2, JSONObject(result.body).getInt("approved"))
+        assertEquals(result.body, post(selected).body)
+        assertEquals(1, changes)
+        assertEquals(listOf(specA.channelKey, specB.channelKey), f.store.read().childVisibleChannels.map { it.key })
+        assertEquals(before.queueState, f.coordinator.currentSnapshot().queueState)
+        assertEquals(before.generation, f.coordinator.currentSnapshot().generation)
+        assertTrue(f.player.liveCalls.isEmpty())
+        f.coordinator.close()
     }
 
     @Test

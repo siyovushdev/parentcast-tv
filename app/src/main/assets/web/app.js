@@ -533,6 +533,7 @@ function forgetDevice() {
     collections = [];
     if(typeof clearThumbnails === "function")clearThumbnails();
     if(typeof clearExperienceAuth === "function")clearExperienceAuth();
+    if(typeof clearIptvApprovalSelection === "function")clearIptvApprovalSelection();
     currentThumbnailId=null;
     if(typeof renderTimeline === "function")renderTimeline();
     localStorage.removeItem(DEVICE_KEY);

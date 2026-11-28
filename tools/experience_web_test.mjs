@@ -14,6 +14,10 @@ const clip={previewId:'single-fixture',status:'COMPLETE',videoId:'video000099',t
 const playlist={previewId:'playlist-fixture',status:'COMPLETE',provider:'YOUTUBE',title:'Уроки',reportedCount:3,entries:[3,1,2].map((n,i)=>({index:i+1,videoId:'video00001'+n,title:'Урок '+n,durationSeconds:60,availability:'AVAILABLE',selectable:true}))};
 let failNext=false,failPreparation=false,rejectFrame=false,lastUndo=null;
 state.volumePercent=100;
+const tvFeed=(key,name,language,ids)=>({key,name,language,origin:'IPTV_ORG',advertising:'UNKNOWN',favorite:false,
+ streams:ids.map(id=>({id,label:id,url:'https://media.invalid/'+id+'.m3u8',approved:false,availability:'UNCHECKED'}))});
+const tvCatalog={channels:[tvFeed('English@HD','English Kids','eng',['english-hd','english-sd']),
+ tvFeed('Russian@SD','Русский детский','rus',['russian-sd'])],live:null,loadError:null};
 function queueOnline(entry, remove=false) {
   const pending=state.programme.onlineQueue ||= [];
   const exists=e=>e.groupId===entry.groupId&&e.videoId===entry.videoId;
@@ -35,6 +39,15 @@ const server=http.createServer(async(req,res)=>{
  else if(pathname==='/api/local')result={files:[],jobs:[]};
  else if(pathname==='/api/devices')result={devices:[]};
  else if(pathname==='/api/collections')result={collections:[]};
+ else if(pathname==='/api/iptv/catalog')result=tvCatalog;
+ else if(pathname==='/api/iptv/approve-selected'){
+  for(const spec of body.streams){
+   const stream=tvCatalog.channels.find(c=>c.key===spec.channelKey).streams.find(s=>s.id===spec.streamId&&s.url===spec.url);
+   assert(stream && !stream.approved);
+   stream.approved=true;
+  }
+  result={approved:body.streams.length};
+ }
  else if(pathname.startsWith('/api/thumbnails/'))return response(res,{error:'NOT_FOUND'},404);
  else if(pathname==='/api/programme'){
   assert.equal(body.queueVersion,state.queueVersion);storeUndo();const p=state.programme;
@@ -269,7 +282,24 @@ try{
  await wait('state.volumePercent===37&&!byId("playbackVolume").disabled');
  assert.equal(await ev('byId("playbackVolumeValue").textContent'),'37%');
  assert.deepEqual([state.currentIndex,state.positionMs,state.intent,state.status,state.playbackGeneration],playingBeforeOrder);
+ await ev('showFamilyPage("iptv")');
+ await wait('byId("iptvChannels").querySelectorAll(".iptv-channel").length===2');
+ assert.deepEqual(await ev('[...byId("iptvChannels").querySelectorAll("h3")].map(n=>n.textContent)'),['Русский детский','English Kids']);
+ await click('#iptvChannels .iptv-channel:first-child .iptv-approval-choice input');
+ await ev('byId("iptvSearch").value="English";byId("iptvSearch").dispatchEvent(new Event("input"))');
+ assert.equal(await ev('byId("iptvChannels").querySelectorAll(".iptv-channel").length'),1);
+ await click('#iptvChannels .iptv-stream:nth-last-child(1) .iptv-approval-choice input');
+ assert.match(await ev('byId("iptvApprovalCount").textContent'),/Каналов выбрано 2/);
+ assert.equal(requests.filter(r=>r.path==='/api/iptv/approve-selected').length,0);
+ await click('#iptvApproveSelected');
+ await wait('byId("iptvApprovalMessage").textContent.includes("2 из 2")');
+ const bulkApproval=requests.filter(r=>r.path==='/api/iptv/approve-selected');
+ assert.equal(bulkApproval.length,1);
+ assert.deepEqual(bulkApproval[0].body.streams.map(s=>s.streamId),['russian-sd','english-sd']);
+ assert.equal(tvCatalog.channels[0].streams[0].approved,false);
+ assert.equal(requests.filter(r=>r.path==='/api/iptv/play').length,0);
+ await ev('showFamilyPage("remote")');
  await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
  assert.equal(await ev('byId("playbackVolume").closest("label").hidden'),false);
- assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, mouse and touch reorder of the mixed online queue, save/cancel and stale-edit guard, existing playback and import controls. Synthetic API only.');await send('Browser.close');
+ assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, online queue editing, bulk exact IPTV approval across filters, Russian-first display, existing playback and import controls. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}

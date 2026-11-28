@@ -46,3 +46,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px;pa
 .playback-volume{display:flex;align-items:center;gap:12px;max-width:480px;margin:12px 0}
 .playback-volume input{flex:1;min-width:0;accent-color:var(--accent)}
 .playback-volume output{min-width:3.5em;text-align:right;font-variant-numeric:tabular-nums}
+
+.iptv-approval-toolbar{position:sticky;top:0;z-index:2;padding:9px 0;background:var(--panel)}
+.iptv-approval-toolbar>.message:empty{display:none}
+.iptv-approval-choice{width:max-content;max-width:100%;min-height:44px}

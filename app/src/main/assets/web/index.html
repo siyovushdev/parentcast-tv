@@ -74,7 +74,7 @@
             <details class="section-panel" data-section="iptv" open>
                 <summary><h2 id="iptvHeading">Телевидение</h2></summary>
                 <div class="section-body">
-                    <p class="muted">Ребёнок видит только потоки, разрешённые здесь родителем отдельно. По умолчанию доступно ноль каналов. Проверка соединения не запускает просмотр и не меняет программу.</p>
+                    <p class="muted">На телевизоре доступны каналы с разрешёнными потоками. Отметьте нужные каналы или потоки и нажмите «Одобрить выбранные».</p>
                     <div id="iptvLive" class="iptv-live" hidden>
                         <h3 id="iptvLiveTitle">Прямой эфир</h3>
                         <p id="iptvLiveStatus" class="status"></p>
@@ -133,6 +133,14 @@
                         </div>
                     </details>
                     <p id="iptvMessage" class="message" role="status" aria-live="polite"></p>
+                    <div class="iptv-approval-toolbar">
+                        <div class="controls">
+                            <button id="iptvApproveSelected" type="button" disabled>Одобрить выбранные</button>
+                            <button id="iptvClearApprovalSelection" type="button" class="secondary" disabled>Снять выбор</button>
+                            <span id="iptvApprovalCount" class="muted small" aria-live="polite"></span>
+                        </div>
+                        <p id="iptvApprovalMessage" class="message small" role="status"></p>
+                    </div>
                     <div id="iptvChannels"></div>
                     <button type="button" class="secondary section-close" data-section-close>Свернуть блок ↑</button>
                 </div>

@@ -10,6 +10,12 @@ import dev.siyovush.parentcast.tv.prepared.StorageAvailability
 
 internal const val M3U_PREVIEW_BODY_LIMIT = 6 * 256 * 1024 + 64 * 1024
 
+internal fun requestBodyLimit(path: String): Int = when (path) {
+    "/api/iptv/import/m3u-preview" -> M3U_PREVIEW_BODY_LIMIT
+    "/api/iptv/approve-selected" -> 256 * 1024
+    else -> 65_536
+}
+
 internal data class ApiRequest(
     val method: String,
     val path: String,
@@ -55,7 +61,7 @@ internal class ApiController(
         if (!security.isHostAllowed(request.headers["host"])) {
             return ApiResponse(421, error("MISDIRECTED_HOST"))
         }
-        val bodyLimit = if (request.path == "/api/iptv/import/m3u-preview") M3U_PREVIEW_BODY_LIMIT else 65_536
+        val bodyLimit = requestBodyLimit(request.path)
         if (request.body.toByteArray(Charsets.UTF_8).size > bodyLimit) return ApiResponse(413, error("BODY_TOO_LARGE"))
         if (request.method == "OPTIONS") return ApiResponse(403, error("FORBIDDEN"))
         return when {
@@ -157,6 +163,9 @@ internal class ApiController(
             }
             "/api/iptv/approve" -> mutation(request, device) { json ->
                 iptv?.approve(json) ?: (404 to error("NOT_FOUND"))
+            }
+            "/api/iptv/approve-selected" -> mutation(request, device) { json ->
+                iptv?.approveSelected(json) ?: (404 to error("NOT_FOUND"))
             }
             "/api/iptv/revoke" -> mutation(request, device) { json ->
                 iptv?.revoke(json) ?: (404 to error("NOT_FOUND"))

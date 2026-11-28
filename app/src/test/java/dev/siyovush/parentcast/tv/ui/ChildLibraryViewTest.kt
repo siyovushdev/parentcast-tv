@@ -27,6 +27,21 @@ class ChildLibraryViewTest {
     }
 
     @Test
+    fun televisionListsRussianChannelsFirstAndPreservesOrderWithinGroups() {
+        val english = channel("english", "English", true)
+        val russian = channel("russian", "Русский", true).copy(language = "rus")
+        val other = channel("other", "Other", true).copy(language = "ara")
+        val russianShort = channel("russian-short", "Русский 2", true).copy(language = "ru")
+        val hidden = channel("hidden", "Скрыт", false).copy(language = "ru")
+        val catalog = IptvCatalog(listOf(english, russian, other, russianShort, hidden))
+        fun displayed(value: IptvCatalog) = approvedChannelCards(value).map { it.spec.channelKey }
+        assertEquals(listOf(russian.key, russianShort.key, english.key, other.key), displayed(catalog))
+        val moved = catalog.moveChannel(russianShort.key, moveUp = true)
+        assertEquals(listOf(russianShort.key, russian.key, english.key, other.key), displayed(moved))
+        assertEquals(catalog, catalog.moveChannel(english.key, moveUp = true))
+    }
+
+    @Test
     fun onlyExactApprovedStreamBecomesFocusableCardAndOpensSameSpec() {
         val catalog = IptvCatalog(listOf(channel("channel", "Family", true)))
         val cards = approvedChannelCards(catalog)
