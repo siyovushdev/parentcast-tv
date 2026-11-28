@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
-const root = '/workspace/parentcast-iptv/app/src/main/assets/web/';
-const sources = Object.fromEntries(['app.js', 'sections.js', 'experience.js', 'iptv.js'].map(name => [name, fs.readFileSync(root + name, 'utf8')]));
+const webAssets = new URL('../app/src/main/assets/web/', import.meta.url);
+const sources = Object.fromEntries(['app.js', 'sections.js', 'experience.js', 'iptv.js'].map(name => [name, fs.readFileSync(new URL(name, webAssets), 'utf8')]));
 function part(file, start, end) {
   const source = sources[file];
   const at = source.indexOf(start);

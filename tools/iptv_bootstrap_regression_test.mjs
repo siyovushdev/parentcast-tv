@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const root = '/workspace/parentcast-iptv';
-const html = fs.readFileSync(root + '/app/src/main/assets/web/index.html', 'utf8');
+const webAssets = new URL('../app/src/main/assets/web/', import.meta.url);
+const html = fs.readFileSync(new URL('index.html', webAssets), 'utf8');
 const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
 assert(scripts.indexOf('/iptv.js') < scripts.indexOf('/sections.js'), 'IPTV must be ready before saved-page restoration');
 
@@ -78,7 +78,7 @@ function probe(page) {
         const productionRefresh = context.refreshIptvCatalog;
         context.refreshIptvCatalog = (...args) => { refreshCalls++; return productionRefresh(...args); };
       }
-      vm.runInContext(fs.readFileSync(root + '/app/src/main/assets/web' + src, 'utf8'), context, {filename: src});
+      vm.runInContext(fs.readFileSync(new URL(src.slice(1), webAssets), 'utf8'), context, {filename: src});
     }
   } catch (caught) {
     error = {name: caught.name, message: caught.message, stack: caught.stack};
