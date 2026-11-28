@@ -1,5 +1,6 @@
 package dev.siyovush.parentcast.tv.web
 
+import dev.siyovush.parentcast.tv.kiosk.ModeResult
 import dev.siyovush.parentcast.tv.playback.CoordinatorSnapshot
 import dev.siyovush.parentcast.tv.playback.PlaybackCoordinator
 import dev.siyovush.parentcast.tv.playback.PlaybackPlayer
@@ -44,6 +45,32 @@ class ApiControllerTest {
         }
         assertEquals(42, f.volumePercent)
         assertEquals(before, f.coordinator.currentSnapshot())
+    }
+
+    @Test
+    fun openingStockLauncherRequiresParentAccessAndExecutesEachCommandOnce() {
+        val f = Fixture()
+        val token = f.pair()
+        val path = "/api/device/open-launcher"
+        val before = f.coordinator.currentSnapshot()
+        val body = """{"idempotencyKey":"open-launcher"}"""
+        assertEquals(401, f.controller.handle(request("POST", path, f.auth(null), body)).code)
+        assertEquals(403, f.controller.handle(request("POST", path, f.auth(token) + ("origin" to "http://wrong.example"), body)).code)
+        assertEquals(421, f.controller.handle(request("POST", path, f.auth(token) + ("host" to "wrong.example"), body)).code)
+        val invalid = """{"idempotencyKey":"invalid-launcher","component":"other/.Home"}"""
+        assertEquals(400, f.controller.handle(request("POST", path, f.auth(token), invalid)).code)
+        assertEquals(0, f.launcherCalls)
+
+        f.launcherResult = ModeResult(true, "Opened")
+        repeat(2) { assertEquals(200, f.controller.handle(request("POST", path, f.auth(token), body)).code) }
+        assertEquals(1, f.launcherCalls)
+        assertEquals(0L, File(temporaryFolder.root, "idempotency.json").length())
+        assertEquals(before, f.coordinator.currentSnapshot())
+
+        f.launcherResult = null
+        val hidden = f.controller.handle(request("POST", path, f.auth(token), """{"idempotencyKey":"hidden-launcher"}"""))
+        assertEquals(409, hidden.code)
+        assertEquals("OPEN_PLAYER_ON_TV", JSONObject(hidden.body).getString("error"))
     }
 
     @Test
@@ -480,6 +507,8 @@ class ApiControllerTest {
 
     private inner class Fixture(displayReady: Boolean = true, frame:(String,Long)->ByteArray? = {_,_->null}) {
         var volumePercent = 100
+        var launcherCalls = 0
+        var launcherResult: ModeResult? = null
         val tokenFile = file("devices.json")
         val tokenStore = AtomicTokenStore(tokenFile)
         val settings = object : PinSettings {
@@ -537,6 +566,8 @@ class ApiControllerTest {
                 if (percent != null) volumePercent = percent
                 volumePercent
             },
+            openStockLauncher = { launcherCalls++; launcherResult },
+            launcherCommandStore = AtomicIdempotencyStore(file("launcher-commands.json")),
         )
 
         fun pair(): String {

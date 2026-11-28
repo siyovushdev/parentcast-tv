@@ -3,6 +3,7 @@ package dev.siyovush.parentcast.tv.home
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import dev.siyovush.parentcast.tv.kiosk.ModeResult
 import dev.siyovush.parentcast.tv.parent.ParentModeSettings
 import dev.siyovush.parentcast.tv.playback.*
 import dev.siyovush.parentcast.tv.prepared.*
@@ -19,7 +20,11 @@ import dev.siyovush.parentcast.tv.streaming.StreamingRuntime
 import dev.siyovush.parentcast.tv.streaming.StreamStatus
 
 /** One process owner for player, queue and LAN API. Activity only attaches a view/observer. */
-internal class ParentCastRuntime(context: Context, private val changed: (CoordinatorSnapshot) -> Unit) {
+internal class ParentCastRuntime(
+    context: Context,
+    private val changed: (CoordinatorSnapshot) -> Unit,
+    openStockLauncher: () -> ModeResult?,
+) {
     private val app = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -149,6 +154,8 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
                 if (percent != null) player.volumePercent = percent
                 player.volumePercent
             },
+            openStockLauncher = openStockLauncher,
+            launcherCommandStore = AtomicIdempotencyStore(File(app.noBackupFilesDir, "launcher-commands.json"), maxEntries = 20),
             iptvImport = IptvImportApi(iptv, dispatcher, orgAdapter::fetch, m3uAdapter::manual,
                 { text, url, query -> if (text != null) m3uAdapter.parse(text, query) else m3uAdapter.fetch(requireNotNull(url), query) }))
         controller = api

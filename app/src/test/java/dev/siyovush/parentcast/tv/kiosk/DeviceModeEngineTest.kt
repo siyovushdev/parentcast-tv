@@ -35,6 +35,31 @@ class DeviceModeEngineTest {
         assertTrue(f.engine.snapshot().isDefaultHome)
     }
 
+    @Test fun openingStockLauncherKeepsParentCastAsDefaultHome() {
+        val f = Fixture()
+        assertTrue(f.engine.captureOriginalLauncher().success)
+        f.platform.current = OUR_HOME
+
+        assertTrue(f.engine.openOriginalLauncher().success)
+        assertEquals(listOf("launch:$STOCK"), f.platform.calls)
+        assertTrue(f.engine.snapshot().isDefaultHome)
+        assertTrue(f.engine.snapshot().homeAliasEnabled)
+    }
+
+    @Test fun openingStockLauncherRequiresAValidTargetAndInactiveLockTask() {
+        val f = Fixture()
+        assertFalse(f.engine.openOriginalLauncher().success)
+        assertTrue(f.engine.captureOriginalLauncher().success)
+        for (mode in listOf(ManagedLockTaskMode.LOCKED, ManagedLockTaskMode.PINNED)) {
+            f.platform.mode = mode
+            assertFalse(f.engine.openOriginalLauncher().success)
+        }
+        f.platform.mode = ManagedLockTaskMode.NONE
+        f.platform.homes = setOf(OUR_HOME)
+        assertFalse(f.engine.openOriginalLauncher().success)
+        assertTrue(f.platform.calls.isEmpty())
+    }
+
     @Test fun refusesToCallStartLockTaskWhenNotPermittedAvoidingScreenPinning() {
         val f = Fixture()
         f.engine.captureOriginalLauncher()

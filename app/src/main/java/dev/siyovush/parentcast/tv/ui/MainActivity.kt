@@ -54,6 +54,7 @@ import dev.siyovush.parentcast.tv.parent.SharedParentAttemptStore
 import dev.siyovush.parentcast.tv.parent.ParentModeSettings
 import dev.siyovush.parentcast.tv.kiosk.DeviceModeController
 import dev.siyovush.parentcast.tv.kiosk.ManagedLockTaskMode
+import dev.siyovush.parentcast.tv.kiosk.ModeResult
 import dev.siyovush.parentcast.tv.parent.PrivilegedModeRequirements
 import dev.siyovush.parentcast.tv.parent.PrivilegedTrialSession
 import java.lang.ref.WeakReference
@@ -885,6 +886,11 @@ open class MainActivity : Activity() {
     companion object {
         internal val privilegedTrial = PrivilegedTrialSession(android.os.SystemClock::elapsedRealtime)
         private var activeActivity: WeakReference<MainActivity>? = null
+
+        internal fun openStockLauncherFromWeb(): ModeResult? = activeActivity?.get()
+            ?.takeIf { it.foreground && it.ownerReady && !it.retired }
+            ?.deviceMode?.openOriginalLauncher()
+
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val PANEL_PORT = 8765
     }

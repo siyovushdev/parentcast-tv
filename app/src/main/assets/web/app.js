@@ -928,6 +928,21 @@ byId("collections").addEventListener("click", event => {
 document.querySelectorAll("[data-playback]").forEach(button => {
     button.addEventListener("click", () => run(() => playback(button.dataset.playback)));
 });
+byId("openStockLauncher").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const message = byId("launcherMessage");
+    button.disabled = true;
+    message.hidden = false;
+    message.textContent = "Открываем штатный лаунчер…";
+    try {
+        const result = await api("/api/device/open-launcher", "POST", {idempotencyKey: commandKey()});
+        message.textContent = result.message;
+    } catch (error) {
+        message.textContent = error.data?.message || apiErrorText(error);
+    } finally {
+        button.disabled = false;
+    }
+});
 byId("queue").addEventListener("click", event => {
     const button = event.target.closest("button[data-action]");
     if (button && !button.dataset.action.startsWith("draft-")) run(() => queueAction(button.dataset.action, button.dataset.id));

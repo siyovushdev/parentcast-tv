@@ -119,6 +119,7 @@ const server=http.createServer(async(req,res)=>{
   queueOnline({videoId:null,groupId:group.id});
   changed();result={...state,addition:{groupId:group.id,added:0,skipped:1}};
  }
+ else if(pathname==='/api/device/open-launcher'){result={message:'Открываем штатный лаунчер.'};}
  else if(pathname==='/api/covers/frame'){if(rejectFrame)return response(res,{error:rejectFrame===503?'COVER_STORAGE_ERROR':'FRAME_UNAVAILABLE'},rejectFrame===503?503:409);result={coverImageId:'a'.repeat(64)};}
  else if(pathname.startsWith('/api/covers/'))result={image:'data:image/jpeg;base64,/9j/2Q=='};
  else return response(res,{error:'NOT_FOUND'},404);
@@ -137,6 +138,9 @@ try{
  const click=async selector=>{assert(await ev(`!!document.querySelector(${JSON.stringify(selector)})`),'Missing '+selector);await ev(`document.querySelector(${JSON.stringify(selector)}).click()`);};
  const screenshot=async name=>{const shot=await send('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(shot.data,'base64'));};
  await send('Runtime.enable');await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:1280,height:1000,deviceScaleFactor:1,mobile:false});await send('Page.addScriptToEvaluateOnNewDocument',{source:'localStorage.setItem("parentcast.device.v1",JSON.stringify({deviceId:"fixture",token:"fixture-only"}));window.confirm=()=>true;'});await send('Page.navigate',{url:'http://127.0.0.1:'+port+'/'});await wait('typeof state!=="undefined"&&!!state?.programme&&document.querySelectorAll(".library-card").length===3');
+ await ev('showFamilyPage("remote");document.getElementById("openStockLauncher").click();document.getElementById("openStockLauncher").click()');
+ await wait('document.getElementById("launcherMessage").textContent==="Открываем штатный лаунчер."');
+ assert.equal(requests.filter(r=>r.path==='/api/device/open-launcher').length,1);
  // Live error codes have actionable messages matching the actual recovery route.
  assert.equal(await ev('experienceError(Error("PREVIEW_TIMEOUT"))'),'Источник не ответил вовремя. Проверьте интернет на приставке и повторите предпросмотр.');
  assert.equal(await ev('experienceError(Error("PLAY_NEXT_IN_PROGRESS"))'),'Дождитесь окончания ролика, поставленного следующим, затем выберите новый.');

@@ -20,6 +20,7 @@ class DeviceModeController(activity: Activity) {
     fun requestHomeSelection(): ModeResult = engine.requestHomeSelection()
     fun startChildLockTask(): ModeResult = engine.startChildLockTask()
     fun stopChildLockTask(): ModeResult = engine.stopChildLockTask()
+    fun openOriginalLauncher(): ModeResult = engine.openOriginalLauncher()
     fun restoreOriginalLauncher(): ModeResult = engine.restoreOriginalLauncher()
 }
 
