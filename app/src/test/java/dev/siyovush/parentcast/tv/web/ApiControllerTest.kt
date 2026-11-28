@@ -26,6 +26,27 @@ class ApiControllerTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun volumeCommandsRequireParentAccessAndKeepPlaybackState() {
+        val f = Fixture()
+        val token = f.pair()
+        val path = "/api/playback/volume"
+        fun payload(percent: Number) = JSONObject().put("percent", percent).put("idempotencyKey", "change-volume").toString()
+        val before = f.coordinator.currentSnapshot()
+        assertEquals(401, f.controller.handle(request("POST", path, f.auth(null), payload(42))).code)
+        assertEquals(403, f.controller.handle(request("POST", path, f.auth(token) + ("origin" to "http://wrong.example"), payload(42))).code)
+        val valid = f.controller.handle(request("POST", path, f.auth(token), payload(42)))
+        assertEquals(200, valid.code)
+        assertEquals(42, JSONObject(valid.body).getInt("volumePercent"))
+        assertEquals(409, f.controller.handle(request("POST", path, f.auth(token), payload(100))).code)
+        for ((index, number) in listOf(-1, 101, 25.5).withIndex()) {
+            val bad = JSONObject().put("percent",number).put("idempotencyKey","invalid-volume-$index").toString()
+            assertEquals(400, f.controller.handle(request("POST", path, f.auth(token), bad)).code)
+        }
+        assertEquals(42, f.volumePercent)
+        assertEquals(before, f.coordinator.currentSnapshot())
+    }
+
+    @Test
     fun legacyAddResponseRemainsReplayableAfterUpgrade() {
         val f = Fixture(); val token = f.pair()
         val body = JSONObject().put("links", JSONArray(listOf("https://youtu.be/jNQXAC9IVRw")))
@@ -458,6 +479,7 @@ class ApiControllerTest {
     }
 
     private inner class Fixture(displayReady: Boolean = true, frame:(String,Long)->ByteArray? = {_,_->null}) {
+        var volumePercent = 100
         val tokenFile = file("devices.json")
         val tokenStore = AtomicTokenStore(tokenFile)
         val settings = object : PinSettings {
@@ -511,6 +533,10 @@ class ApiControllerTest {
             displayReady = { displayReady },
             covers = PlaylistCovers(temporaryFolder.newFolder(),{it},frame),
             programme = ProgrammeApi(coordinator,callDispatcher),
+            volume = { percent ->
+                if (percent != null) volumePercent = percent
+                volumePercent
+            },
         )
 
         fun pair(): String {

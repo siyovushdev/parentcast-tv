@@ -138,7 +138,10 @@ function renderState() {
     byId("playerStatus").textContent = statusNames[state.status] || state.status;
     byId("currentTitle").textContent = state.currentTitle || state.items[state.currentIndex]?.title || "Ролик не выбран";
     const currentItem=state.items[state.currentIndex];
-    if(currentThumbnailId !== currentItem?.videoId) {
+    if(state.live && currentThumbnailId !== null) {
+        currentThumbnailId=null;
+        byId("currentVideo").querySelectorAll?.(".video-thumbnail").forEach(node=>node.remove());
+    } else if(!state.live && currentThumbnailId !== currentItem?.videoId) {
         currentThumbnailId=currentItem?.videoId;
         const container=byId("currentVideo");
         container.querySelectorAll?.(".video-thumbnail").forEach(node=>node.remove());
@@ -148,7 +151,8 @@ function renderState() {
     byId("displayMessage").textContent = state.displayReady === false ? "На телевизоре открыт другой экран. Для просмотра откройте ParentCast; очередь и загрузки можно готовить здесь." : "";
     const current = state.currentIndex >= 0 ? state.currentIndex + 1 : 0;
     const activeGroup = (state.groups || []).find(g=>g.id === state.activeGroupId);
-    const repeatLabel = state.programme?.repeatMode === "ONE" ? "Повтор ролика" :
+    const repeatLabel = state.programme?.repeatsLeft === 0 ? "Повторы завершены" :
+        state.programme?.repeatMode === "ONE" ? "Повтор ролика" :
         state.programme?.repeatMode === "PLAYLIST" ? "Повтор плейлиста" : "В конце — остановка";
     byId("queueSummary").textContent = activeGroup
         ? `Плейлист «${activeGroup.name}» · ${state.programme?.onlinePlaylist ? "Онлайн · " : ""}${activeGroup.videoIds.indexOf(currentItem?.videoId)+1}/${activeGroup.videoIds.length} · Позиция ${resumeTime(state.positionMs)} · ${repeatLabel}`
@@ -166,6 +170,7 @@ function renderState() {
     updateSelectionControls();
     if (typeof renderFamilyState === "function") renderFamilyState();
     if (typeof renderExperience === "function") renderExperience();
+    if (typeof renderIptvLive === "function") renderIptvLive();
 }
 
 function renderPrepared() {
@@ -528,6 +533,7 @@ function forgetDevice() {
     collections = [];
     if(typeof clearThumbnails === "function")clearThumbnails();
     if(typeof clearExperienceAuth === "function")clearExperienceAuth();
+    if(typeof clearIptvApprovalSelection === "function")clearIptvApprovalSelection();
     currentThumbnailId=null;
     if(typeof renderTimeline === "function")renderTimeline();
     localStorage.removeItem(DEVICE_KEY);

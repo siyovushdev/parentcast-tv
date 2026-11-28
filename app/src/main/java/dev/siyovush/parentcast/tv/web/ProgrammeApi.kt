@@ -34,6 +34,8 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
             .put("onlineSingle", s.onlineSingleActive)
             .put("stopAfterCurrent",s.stopAfterCurrent)
             .put("repeatMode",s.repeatMode.name)
+            .put("repeatLimit",s.repeatLimit ?: JSONObject.NULL)
+            .put("repeatsLeft",s.repeatLimit?.minus(s.repeatsCompleted) ?: JSONObject.NULL)
             .put("onlinePlaylist",s.onlinePlaylistActive)
             .put("childScreen",JSONObject().put("enabled",s.childScreen.enabled).put("groupIds",JSONArray(s.childScreen.groupIds)))
             .put("undo",JSONObject().put("available",s.undo!=null).put("id",s.undo?.id ?: JSONObject.NULL).put("label",s.undo?.label ?: ""))
@@ -55,7 +57,7 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "QUEUE_ONLINE","REMOVE_ONLINE" -> setOf("videoId","groupId")
                 "REORDER_ONLINE" -> setOf("entries")
                 "STOP_AFTER_CURRENT" -> setOf("value")
-                "SET_REPEAT" -> setOf("mode")
+                "SET_REPEAT" -> setOf("mode","limit")
                 "BOOKMARK_ADD" -> setOf("videoId","name","positionMs")
                 "BOOKMARK_DELETE" -> setOf("videoId","bookmarkId")
                 "UNDO" -> setOf("undoId")
@@ -90,7 +92,10 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                     })
                 }
                 "STOP_AFTER_CURRENT" -> ProgrammeCommand.StopAfter(bool(json,"value"))
-                "SET_REPEAT" -> ProgrammeCommand.Repeat(RepeatMode.valueOf(text(json,"mode",10)))
+                "SET_REPEAT" -> {
+                    val limit = if (json.isNull("limit")) null else long(json,"limit").also { require(it in 1L..100L) }.toInt()
+                    ProgrammeCommand.Repeat(RepeatMode.valueOf(text(json,"mode",10)), limit)
+                }
                 "BOOKMARK_ADD" -> ProgrammeCommand.AddBookmark(text(json,"videoId",100),text(json,"name",100),long(json,"positionMs"))
                 "BOOKMARK_DELETE" -> ProgrammeCommand.DeleteBookmark(text(json,"videoId",100),text(json,"bookmarkId",40))
                 "UNDO" -> ProgrammeCommand.Undo(text(json,"undoId",40))

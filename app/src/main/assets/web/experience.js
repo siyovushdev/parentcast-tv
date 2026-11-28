@@ -75,7 +75,7 @@ function openImportOrder(){
 }
 function openOnlineQueueOrder(){
     const pending=programmeData()?.onlineQueue || [];
-    if(pending.length<2 || experienceBusy)return;
+    if(pending.length<2 || experienceBusy || state.live)return;
     const entries=new Map(pending.map(entry=>[entry.groupId || entry.videoId,entry]));
     openOrderEditor({kind:"online",title:"Порядок онлайн-очереди",ids:[...entries.keys()],entries,version:state.queueVersion});
 }
@@ -221,7 +221,7 @@ function renderOnlineQueue(programme) {
     const box=byId("onlineQueue"), list=byId("onlineQueueItems");
     if (!box || !list) return;
     const queued=programme?.onlineQueue || [];
-    box.hidden=!queued.length;
+    box.hidden=!queued.length || !!state.live;
     const edit=byId("editOnlineQueueOrder");
     edit.hidden=queued.length<2;edit.disabled=experienceBusy;
     const rows=queued.map(entry=>onlineQueueRow(entry,programme));
@@ -240,7 +240,25 @@ function renderOnlineQueue(programme) {
 
 function renderExperience(){
     if(!state||!byId("experienceMessage"))return;const p=programmeData();byId("programmeUndo").hidden=!p?.undo?.available;byId("programmeUndo").disabled=experienceBusy;byId("programmeUndo").textContent=p?.undo?.available?"Отменить: "+(p.undo.label||"последнюю правку"):"Отменить правку";
+    renderPlaybackVolume();
+    const live=!!state.live;
     renderOnlineQueue(p);
+    byId("streamingProgressText").hidden=live;
+    byId("offlineProgrammeDuration").hidden=live;
+    byId("bufferedProgress").hidden=live;
+    byId("bufferedLabel").hidden=live;
+    document.querySelectorAll(".playback-extras").forEach(node=>{node.hidden=live;});
+    if(live){
+        byId("streamingProgressText").textContent="";
+        byId("offlineProgrammeDuration").textContent="";
+        byId("bufferedLabel").textContent="";
+        byId("stopAfterCurrent").disabled=true;byId("currentBookmarks").disabled=true;
+        byId("clearPlayNext").hidden=true;
+        byId("nextVideoTitle").textContent="Прямой эфир";byId("nextVideoMeta").textContent="";
+        byId("nowNext").textContent="Прежняя видеопозиция сохранена; возврат — отдельной кнопкой";
+        updateExperienceRows();updateSelectionToolbar();renderChildSettings();renderProgrammeHistory();if(programmeEditor)paintEditor();
+        return;
+    }
     const current=state.items[state.currentIndex],group=(state.groups||[]).find(g=>g.id===state.activeGroupId),ids=group?.videoIds||p?.looseVideoIds||[];const ready=ids.map(programmeItem).filter(Boolean).filter(videoReady),known=ready.filter(e=>Number.isFinite(e.durationSeconds));byId("offlineProgrammeDuration").textContent=`Готово офлайн: ${ready.length} видео · ${formatDuration(known.reduce((sum,e)=>sum+e.durationSeconds,0))}${known.length<ready.length?" + длительность уточняется":""}`;
     const buffered=Number(state.bufferedPositionMs),duration=Number(state.durationMs);byId("bufferedProgress").max=Math.max(1,duration||1);byId("bufferedProgress").value=Number.isFinite(buffered)?Math.min(duration||buffered,buffered):0;byId("bufferedLabel").textContent=Number.isFinite(buffered)&&duration>0?"В буфере до "+resumeTime(buffered):"";
     byId("stopAfterCurrent").checked=!!p?.stopAfterCurrent;byId("stopAfterCurrent").disabled=experienceBusy||!p;byId("currentBookmarks").disabled=!current||!p;
@@ -248,6 +266,12 @@ function renderExperience(){
     repeat.value = p?.repeatMode || "OFF";
     repeat.disabled = experienceBusy || !p || !current;
     repeat.querySelector('[value="PLAYLIST"]').disabled = !group && repeat.value !== "PLAYLIST";
+    const limit=byId("repeatLimit");
+    limit.closest("label").hidden=repeat.value==="OFF";
+    limit.disabled=repeat.disabled || repeat.value==="OFF";
+    if(document.activeElement!==limit)limit.value=p?.repeatLimit ?? "";
+    byId("repeatRemaining").textContent=repeat.value!=="OFF" && Number.isInteger(p?.repeatsLeft)
+        ? "Осталось повторов "+p.repeatsLeft : "";
     const planned=p?.playNextVideoId?programmeItem(p.playNextVideoId):null;
     const authoritativeNext=!!p&&Object.prototype.hasOwnProperty.call(p,"nextVideoId");
     const next=authoritativeNext?nextProgrammeItem():planned;
@@ -260,11 +284,36 @@ function renderExperience(){
     byId("streamingProgressText").textContent=streaming?.mode==="ONLINE"?`Онлайн · без сохранения на карту${streaming.height?" · "+streaming.height+"p":""}. Запас видео виден на шкале буфера.`:streaming?`${streamingLabel} · ${streaming.height?streaming.height+"p":"качество выбрано"}${streaming.percent!=null?" · "+streaming.percent+"% данных":""}${streaming.downloadedBytes!=null?" · "+storageSize(streaming.downloadedBytes):""}${streaming.totalBytes!=null?" / "+storageSize(streaming.totalBytes):""}${streaming.error?" · "+experienceError(Error(streaming.error)):""}`:"";
     updateExperienceRows();updateSelectionToolbar();renderChildSettings();renderProgrammeHistory();if(programmeEditor)paintEditor();
 }
+function renderPlaybackVolume() {
+    const slider=byId("playbackVolume");
+    if(!slider)return;
+    const percent=state?.volumePercent;
+    slider.closest("label").hidden=!Number.isInteger(percent);
+    if(!Number.isInteger(percent))return;
+    if(!slider.disabled && document.activeElement!==slider)slider.value=percent;
+    byId("playbackVolumeValue").textContent=slider.value+"%";
+}
+
 function initializeExperience(){
     const message=exNode("p","message");message.id="experienceMessage";message.setAttribute("role","status");const undo=exButton("Отменить правку",async()=>{const snapshot=programmeData()?.undo;if(snapshot?.available)await programmeCommand("UNDO",{undoId:snapshot.id},state.queueVersion);});undo.id="programmeUndo";undo.hidden=true;document.querySelector(".command-notice").append(message,undo);
     const dialog=exNode("dialog");dialog.id="experienceDialog";dialog.setAttribute("aria-labelledby","experienceDialogTitle");document.body.append(dialog);
     const filter=byId("libraryFilter"),favorite=exNode("option","","Избранное");favorite.value="favorite";filter.append(favorite);
     const duration=exNode("p","muted small");duration.id="offlineProgrammeDuration";byId("playbackTimeline").before(duration);const streamText=exNode("p","notice small");streamText.id="streamingProgressText";byId("playbackTimeline").before(streamText);
+    const volume=familyTemplate('<label class="playback-volume" hidden>Громкость <input id="playbackVolume" type="range" min="0" max="100" step="1"><output id="playbackVolumeValue" for="playbackVolume"></output></label>');
+    byId("playbackTimeline").before(volume);
+    const volumeSlider=byId("playbackVolume");
+    volumeSlider.addEventListener("input",()=>byId("playbackVolumeValue").textContent=volumeSlider.value+"%");
+    volumeSlider.addEventListener("change",()=>run(async()=>{
+        volumeSlider.disabled=true;
+        try {
+            const key=commandKey(), percent=Number(volumeSlider.value);
+            const result=await perform("volume-"+key,"/api/playback/volume",{percent,idempotencyKey:key});
+            volumeSlider.value=result.volumePercent;
+        }catch(error){
+            volumeSlider.value=state.volumePercent;
+            throw error;
+        }finally{volumeSlider.disabled=false;renderPlaybackVolume();}
+    }));
     const buffered=exNode("progress","buffered-progress");buffered.id="bufferedProgress";buffered.setAttribute("aria-label","Подготовлено в буфере до позиции");const bufferLabel=exNode("small","muted");bufferLabel.id="bufferedLabel";byId("playheadSlider").before(buffered);byId("playheadSlider").after(bufferLabel);
     const controls=exNode("div","controls playback-extras"),stopLabel=exNode("label","checkbox-label"),stop=exNode("input");stop.id="stopAfterCurrent";stop.type="checkbox";stop.addEventListener("change",()=>run(()=>programmeCommand("STOP_AFTER_CURRENT",{value:stop.checked})));stopLabel.append(stop,document.createTextNode("Остановиться после этого ролика"));const bookmarks=exButton("Закладки",()=>bookmarkDialog(state.items[state.currentIndex]?.videoId));bookmarks.id="currentBookmarks";controls.append(stopLabel,bookmarks);byId("playbackTimeline").after(controls);
     const repeat = exNode("select");
@@ -274,8 +323,18 @@ function initializeExperience(){
         option.value = value;
         repeat.append(option);
     }
-    repeat.addEventListener("change", () => run(() => programmeCommand("SET_REPEAT", {mode: repeat.value})));
+    repeat.addEventListener("change", () => run(() => programmeCommand("SET_REPEAT", {mode: repeat.value,
+        limit: repeat.value==="OFF" ? null : programmeData()?.repeatLimit ?? null})));
     addLabel(controls, "Повтор", repeat);
+    const repeatLimit=exNode("input");repeatLimit.id="repeatLimit";repeatLimit.type="number";
+    repeatLimit.min="1";repeatLimit.max="100";repeatLimit.step="1";repeatLimit.placeholder="Бесконечно";
+    repeatLimit.addEventListener("change",()=>{
+        if(!repeatLimit.reportValidity())return;
+        const limit=repeatLimit.value===""?null:repeatLimit.valueAsNumber;
+        run(()=>programmeCommand("SET_REPEAT",{mode:repeat.value,limit}));
+    });
+    addLabel(controls,"Повторов после первого просмотра",repeatLimit);
+    const repeatRemaining=exNode("small","muted");repeatRemaining.id="repeatRemaining";controls.append(repeatRemaining);
     const clearNext=exButton("Вернуть следующий по порядку",()=>programmeCommand("PLAY_NEXT",{videoId:null}));clearNext.id="clearPlayNext";clearNext.hidden=true;byId("nextVideoMeta").after(clearNext);
     const onlineQueue=exNode("details","card");onlineQueue.id="onlineQueue";onlineQueue.hidden=true;onlineQueue.open=true;
     const onlineItems=exNode("ol");onlineItems.id="onlineQueueItems";

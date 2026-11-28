@@ -15,7 +15,7 @@ sealed interface ProgrammeCommand {
     data class RemoveOnline(val entry: OnlineQueueEntry): ProgrammeCommand
     data class ReorderOnline(val entries: List<OnlineQueueEntry>): ProgrammeCommand
     data class StopAfter(val value: Boolean): ProgrammeCommand
-    data class Repeat(val mode: RepeatMode): ProgrammeCommand
+    data class Repeat(val mode: RepeatMode, val limit: Int? = null): ProgrammeCommand
     data class AddBookmark(val videoId: String,val name: String,val positionMs: Long): ProgrammeCommand
     data class DeleteBookmark(val videoId: String,val bookmarkId: String): ProgrammeCommand
     data class Undo(val id: String): ProgrammeCommand
@@ -94,7 +94,7 @@ fun QueueState.applyProgramme(command: ProgrammeCommand): QueueState {
             require(command.entries.size == pending.size && command.entries.toSet() == pending.toSet())
             copy(onlineQueue = command.entries)
         }
-        is ProgrammeCommand.Repeat -> copy(repeatMode=command.mode)
+        is ProgrammeCommand.Repeat -> copy(repeatMode=command.mode, repeatLimit=command.limit, repeatsCompleted=0)
         is ProgrammeCommand.AddBookmark -> {
             selected(listOf(command.videoId));require(progress.values.sumOf { it.bookmarks.size }<1000);val old=progress[command.videoId] ?: VideoProgress()
             require(old.durationMs<=0 || command.positionMs<=old.durationMs)

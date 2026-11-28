@@ -45,6 +45,8 @@ data class QueueState(
     val undo: ProgrammeUndo? = null,
     val onlineGroupId: String? = null,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val repeatLimit: Int? = null,
+    val repeatsCompleted: Int = 0,
     val onlineQueue: List<OnlineQueueEntry> = emptyList(),
     val activeOnlineEntry: OnlineQueueEntry? = null,
 ) {
@@ -66,6 +68,8 @@ data class QueueState(
         require(favorites.size <= 10_000 && favorites.all(::validProgrammeVideoId))
         require(playNext == null || playNext.videoId in ids)
         require(onlineQueue.size <= 100 && onlineQueue.distinct().size == onlineQueue.size)
+        require(repeatLimit == null || (repeatMode != RepeatMode.OFF && repeatLimit in 1..100))
+        require(repeatsCompleted in 0..(repeatLimit ?: 0))
         require(childScreen.groupIds.all { id -> groups.any { it.id == id } })
     }
 
@@ -119,9 +123,9 @@ data class QueueState(
     fun playNow(item: QueueItem): QueueState {
         val existing = items.indexOfFirst { it.videoId == item.videoId }
         if (existing >= 0) return copy(currentIndex = existing, positionMs = 0, activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null,
-            intent = PlaybackIntent.PLAY, finished = false)
+            intent = PlaybackIntent.PLAY, finished = false, repeatsCompleted = 0)
         if (items.isEmpty()) {
-            return copy(items = listOf(item), currentIndex = 0, positionMs = 0, intent = PlaybackIntent.PLAY, finished = false, activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null)
+            return copy(items = listOf(item), currentIndex = 0, positionMs = 0, intent = PlaybackIntent.PLAY, finished = false, activeGroupId = null, onlineGroupId = null, playNext = null, activeOnlineEntry = null, repeatsCompleted = 0)
         }
         if (finished) {
             return copy(
@@ -130,6 +134,7 @@ data class QueueState(
                 positionMs = 0,
                 intent = PlaybackIntent.PLAY,
                 finished = false,
+                repeatsCompleted = 0,
             )
         }
         return copy(
@@ -138,27 +143,30 @@ data class QueueState(
             positionMs = 0,
             intent = PlaybackIntent.PLAY,
             finished = false,
+            repeatsCompleted = 0,
         )
     }
 
     fun play(): QueueState {
         if (items.isEmpty()) return this
         if (finished) queuedOnlineSuccessor()?.let { return it.copy(intent = PlaybackIntent.PLAY) }
-        if (finished && onlineSingleActive) return copy(positionMs = 0, finished = false, intent = PlaybackIntent.PLAY)
+        if (finished && onlineSingleActive) return copy(positionMs = 0, finished = false, intent = PlaybackIntent.PLAY, repeatsCompleted = 0)
         if (finished && activeGroup != null) return copy(currentIndex = items.indexOfFirst { it.videoId == activeGroup!!.videoIds.first() },
-            positionMs = 0, intent = PlaybackIntent.PLAY, finished = false)
+            positionMs = 0, intent = PlaybackIntent.PLAY, finished = false, repeatsCompleted = 0)
         if (finished && currentIndex < items.lastIndex) {
             return copy(
                 currentIndex = currentIndex + 1,
                 positionMs = 0,
                 intent = PlaybackIntent.PLAY,
                 finished = false,
+                repeatsCompleted = 0,
             )
         }
         return copy(
             positionMs = if (finished) 0 else positionMs,
             intent = PlaybackIntent.PLAY,
             finished = false,
+            repeatsCompleted = if (finished) 0 else repeatsCompleted,
         )
     }
 
@@ -175,12 +183,16 @@ data class QueueState(
             return copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
         if (stopAfterCurrent || intent != PlaybackIntent.PLAY) return nextIgnoringOnlineQueue(false)
         queuedOnlineSuccessor()?.let { return it }
+        val canRepeat = repeatLimit == null || repeatsCompleted < repeatLimit
         // An explicitly queued next video takes precedence over repeating this item.
-        if (repeatMode == RepeatMode.ONE && playNext == null) return copy(positionMs = 0, finished = false)
-        return nextIgnoringOnlineQueue(repeatPlaylist = repeatMode == RepeatMode.PLAYLIST)
+        if (canRepeat && repeatMode == RepeatMode.ONE && playNext == null)
+            return copy(positionMs = 0, finished = false, repeatsCompleted = countRepeat())
+        return nextIgnoringOnlineQueue(repeatPlaylist = canRepeat && repeatMode == RepeatMode.PLAYLIST)
     }
 
-    fun next(): QueueState = queuedOnlineSuccessor() ?: nextIgnoringOnlineQueue(false)
+    private fun countRepeat(): Int = if (repeatLimit == null) 0 else repeatsCompleted + 1
+
+    fun next(): QueueState = (queuedOnlineSuccessor() ?: nextIgnoringOnlineQueue(false)).copy(repeatsCompleted = 0)
 
     private fun queuedOnlineSuccessor(): QueueState? {
         if (playNext != null) return null
@@ -194,7 +206,7 @@ data class QueueState(
         val item = checkNotNull(onlineEntryVideo(target))
         return copy(currentIndex = items.indexOf(item), activeGroupId = target.groupId,
             onlineGroupId = target.groupId, positionMs = 0, finished = false,
-            onlineQueue = pending.drop(1), activeOnlineEntry = target)
+            onlineQueue = pending.drop(1), activeOnlineEntry = target, repeatsCompleted = 0)
     }
 
     private fun nextIgnoringOnlineQueue(repeatPlaylist: Boolean): QueueState {
@@ -203,7 +215,7 @@ data class QueueState(
             if (!queued.inFlight) {
                 val ordinary = copy(playNext = null).nextIgnoringOnlineQueue(repeatPlaylist)
                 return copy(currentIndex = items.indexOfFirst { it.videoId == queued.videoId }, activeGroupId = null,
-                    positionMs = 0, finished = false,
+                    positionMs = 0, finished = false, repeatsCompleted = ordinary.repeatsCompleted,
                     playNext = queued.copy(inFlight = true, returnVideoId = ordinary.currentItem?.videoId?.takeUnless { ordinary.finished }, returnGroupId = ordinary.activeGroupId))
             }
             val index = items.indexOfFirst { it.videoId == queued.returnVideoId }
@@ -213,10 +225,11 @@ data class QueueState(
                     activeGroupId = queued.returnGroupId?.takeIf { id -> groups.any { it.id == id && items[index].videoId in it.videoIds } })
         }
         activeGroup?.let { group ->
-            val nextId = group.videoIds.getOrNull(group.videoIds.indexOf(currentItem!!.videoId) + 1)
-                ?: group.videoIds.first().takeIf { repeatPlaylist }
+            val followingId = group.videoIds.getOrNull(group.videoIds.indexOf(currentItem!!.videoId) + 1)
+            val nextId = followingId ?: group.videoIds.first().takeIf { repeatPlaylist }
             return if (nextId == null) copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
-                else copy(currentIndex = items.indexOfFirst { it.videoId == nextId }, positionMs = 0, finished = false)
+                else copy(currentIndex = items.indexOfFirst { it.videoId == nextId }, positionMs = 0, finished = false,
+                    repeatsCompleted = if (followingId == null) countRepeat() else repeatsCompleted)
         }
         if (onlineSingleActive) return copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
         if (currentIndex < items.lastIndex) {

@@ -50,4 +50,6 @@
     <string name="panel_qr_description">QR-код родительского пульта</string>
     <string name="panel_home_help">Телефон должен быть в той же домашней сети. Наведите камеру на QR-код, введите родительский PIN один раз и сохраните страницу в избранное или на главный экран. Если короткое имя не открывается, используйте IP-адрес выше. VPN/прокси на телефоне должен пропускать домашнюю сеть напрямую.</string>
     <string name="panel_next_address">Другой адрес / QR с IP</string>
+    <string name="live_language">Прямой эфир · %1$s</string>
+    <string name="child_channel_chooser_help">Выберите программу или канал стрелками и нажмите OK. Для родителя — удерживайте MENU 3 секунды.</string>
 </resources>

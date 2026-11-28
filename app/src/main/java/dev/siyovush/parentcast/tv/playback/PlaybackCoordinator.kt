@@ -1,5 +1,6 @@
 package dev.siyovush.parentcast.tv.playback
 
+import dev.siyovush.parentcast.tv.iptv.LiveStreamSpec
 import dev.siyovush.parentcast.tv.queue.*
 import dev.siyovush.parentcast.tv.queue.QueueGroup
 import dev.siyovush.parentcast.tv.queue.cleanVideoTitle
@@ -33,6 +34,7 @@ class PlaybackCoordinator(
     private val autoResumeOnStartup: Boolean = true,
     private val localSource: YouTubeSource? = null,
     private val onlinePlayback: (String) -> Boolean = { false },
+    private val liveApproval: (LiveStreamSpec) -> Boolean = { false },
     private val onlinePlaylistSource: YouTubeSource? = null,
 ) : PlaybackPlayer.Listener {
     private var state = QueueState.Empty
@@ -57,6 +59,37 @@ class PlaybackCoordinator(
     private var started = false
     private var closed = false
     private var updatedAtMs = System.currentTimeMillis()
+    private var liveSpec: LiveStreamSpec? = null
+    private var liveIntent = PlaybackIntent.STOP
+    private var livePrepared = false
+    private var liveGeneration = 0L
+    private var liveRevocationAtStart = 0L
+    private var liveRevocationGeneration: (LiveStreamSpec) -> Long = { 0L }
+    private var liveBackups: (String) -> List<LiveStreamSpec> = { emptyList() }
+    private val liveAttempted = mutableSetOf<LiveStreamSpec>()
+    private val liveTransitionRevocations = mutableMapOf<LiveStreamSpec, Long>()
+    private var liveRetry: Job? = null
+    private var liveRetryAttempts = 0
+    private var liveReturn: LiveReturnContext? = null
+
+    internal fun setLiveRevocationSource(source: (LiveStreamSpec) -> Long) {
+        liveRevocationGeneration = source
+    }
+
+    internal fun setLiveBackupSource(source: (String) -> List<LiveStreamSpec>) {
+        liveBackups = source
+    }
+
+    private fun hasNewLiveRevocation(spec: LiveStreamSpec): Boolean =
+        liveRevocationGeneration(spec) > liveRevocationAtStart
+
+    private fun stopForRevokedTransition(): Boolean {
+        val revoked = liveTransitionRevocations.any { (spec, generation) ->
+            !liveApproval(spec) || liveRevocationGeneration(spec) > generation
+        }
+        if (revoked) stop()
+        return revoked
+    }
 
     init {
         state = try {
@@ -189,7 +222,8 @@ class PlaybackCoordinator(
         try { state=commitState(updated, programmeLabel(command), command !is ProgrammeCommand.Undo) }
         catch(_:Exception){storageWarning=true;emit();return BatchAddResult.STORAGE_ERROR}
         if(previousCurrent!=state.currentItem?.queueItemId) {
-            invalidateRequest();currentTitle="";diagnostics="";error=null;status=PlaybackStatus.STOPPED
+            if(liveSpec!=null)discardLive() else invalidateRequest()
+            currentTitle="";diagnostics="";error=null;status=PlaybackStatus.STOPPED
         }
         emit();return BatchAddResult.APPLIED
     }
@@ -218,7 +252,12 @@ class PlaybackCoordinator(
     } ?: true
 
     fun play() {
-        if (closed || state.items.isEmpty()) return
+        if (closed) return
+        if (liveSpec != null) {
+            resumeLive()
+            return
+        }
+        if (state.items.isEmpty()) return
         onlineRetry?.cancel();onlineRetry=null;retryItem=null
         state = state.play()
         error = null
@@ -239,8 +278,260 @@ class PlaybackCoordinator(
         }
     }
 
+    fun playLive(spec: LiveStreamSpec): Boolean {
+        val playRevocation = liveRevocationGeneration(spec)
+        if (closed || player !is LivePlaybackPlayer || !liveApproval(spec)) return false
+        if (liveSpec == spec && hasNewLiveRevocation(spec)) stop()
+        if (liveSpec == spec) {
+            liveRetry?.cancel();liveRetry=null
+            liveAttempted.clear()
+            liveAttempted += spec
+            liveTransitionRevocations.clear()
+            liveRevocationAtStart = playRevocation
+            livePrepared = false
+            liveIntent = PlaybackIntent.PLAY
+            liveRetryAttempts = 0
+            currentTitle = spec.channelKey
+            diagnostics = ""
+            error = null
+            prepareLive()
+            return true
+        }
+        if (liveSpec == null) {
+            val returnState = captureProgress(state)
+            val stopped = commitState(returnState.stop().copy(version = returnState.version + 1))
+            liveReturn = LiveReturnContext(
+                queueItemId = returnState.currentItem?.queueItemId,
+                positionMs = returnState.positionMs,
+                intent = returnState.intent,
+                finished = returnState.finished,
+                activeGroupId = returnState.activeGroupId,
+                currentTitle = currentTitle,
+                diagnostics = diagnostics,
+            )
+            state = stopped
+        }
+        liveSpec = spec
+        liveAttempted.clear()
+        liveAttempted += spec
+        liveTransitionRevocations.clear()
+        liveRevocationAtStart = playRevocation
+        liveIntent = PlaybackIntent.PLAY
+        liveRetryAttempts = 0
+        currentTitle = spec.channelKey
+        diagnostics = ""
+        error = null
+        prepareLive()
+        return true
+    }
+
+    fun stopLive() {
+        exitLive(resumeProgramme = true)
+    }
+
+    private fun exitLive(resumeProgramme: Boolean) {
+        if (closed || liveSpec == null) return
+        val context = discardLive()
+        state = restoreLiveContext(context, resumeProgramme)
+        val restoredContext = context != null && state.currentItem?.queueItemId == context.queueItemId
+        currentTitle = if (resumeProgramme && restoredContext) context.currentTitle else ""
+        diagnostics = if (resumeProgramme && restoredContext) context.diagnostics else ""
+        localPlayback = false
+        error = null
+        val persisted = try {
+            persist()
+            true
+        } catch (_: Exception) {
+            storageWarning = true
+            state = state.stop()
+            false
+        }
+        status = when {
+            !resumeProgramme || !persisted -> PlaybackStatus.STOPPED
+            state.finished -> PlaybackStatus.ENDED
+            state.currentItem == null -> PlaybackStatus.IDLE
+            else -> PlaybackStatus.STOPPED
+        }
+        emit()
+        if (resumeProgramme && persisted && state.currentItem != null &&
+            state.intent != PlaybackIntent.STOP && !state.finished
+        ) {
+            prepareCurrent()
+        }
+    }
+
+    private fun discardLive(): LiveReturnContext? {
+        val context = liveReturn
+        liveRetry?.cancel();liveRetry=null
+        livePrepared = false
+        liveSpec = null
+        liveIntent = PlaybackIntent.STOP
+        liveRetryAttempts = 0
+        liveAttempted.clear()
+        liveTransitionRevocations.clear()
+        liveReturn = null
+        invalidateRequest()
+        return context
+    }
+
+    private fun restoreLiveContext(context: LiveReturnContext?, resume: Boolean): QueueState {
+        val index = state.items.indexOfFirst { it.queueItemId == context?.queueItemId }
+        if (context == null || index < 0) return state.copy(intent = PlaybackIntent.STOP)
+        val item = state.items[index]
+        val groupId = context.activeGroupId?.takeIf { id ->
+            state.groups.any { it.id == id && item.videoId in it.videoIds }
+        }
+        if (context.activeGroupId != null && groupId == null) {
+            return state.copy(
+                currentIndex = index,
+                positionMs = context.positionMs,
+                intent = PlaybackIntent.STOP,
+                finished = context.finished,
+                activeGroupId = null,
+            )
+        }
+        return state.copy(
+            currentIndex = index,
+            positionMs = context.positionMs,
+            intent = if (resume) context.intent else PlaybackIntent.STOP,
+            finished = context.finished,
+            activeGroupId = groupId,
+        )
+    }
+
+    fun onLiveRevoked(spec: LiveStreamSpec, generation: Long) {
+        val current = liveSpec ?: return
+        val originGeneration = liveTransitionRevocations[spec]
+        if (originGeneration != null && generation > originGeneration) {
+            stop()
+            return
+        }
+        if (current == spec && generation > liveRevocationAtStart) stop()
+    }
+
+    fun onLiveApprovalChanged() {
+        val current = liveSpec ?: return
+        if (stopForRevokedTransition()) return
+        if (!liveApproval(current) || hasNewLiveRevocation(current)) stop()
+    }
+
+    private fun resumeLive() {
+        val spec = liveSpec ?: return
+        if (stopForRevokedTransition()) return
+        if (!liveApproval(spec) || hasNewLiveRevocation(spec)) {
+            stop()
+            return
+        }
+        liveRetry?.cancel();liveRetry=null
+        liveIntent = PlaybackIntent.PLAY
+        liveRetryAttempts = 0
+        error = null
+        if (livePrepared) {
+            status = PlaybackStatus.BUFFERING
+            player.play()
+            emit()
+        } else {
+            prepareLive()
+        }
+    }
+
+    private fun pauseLive() {
+        liveRetry?.cancel();liveRetry=null
+        liveIntent = PlaybackIntent.PAUSE
+        if (livePrepared) player.pause()
+        status = PlaybackStatus.PAUSED
+        error = null
+        emit()
+    }
+
+    private fun prepareLive() {
+        val spec = liveSpec ?: return
+        if (stopForRevokedTransition()) return
+        if (!liveApproval(spec) || hasNewLiveRevocation(spec)) {
+            stop()
+            return
+        }
+        val livePlayer = player as? LivePlaybackPlayer
+        if (livePlayer == null) {
+            status = PlaybackStatus.ERROR
+            error = PlaybackFailure(PlaybackErrorKind.UNSUPPORTED)
+            emit()
+            return
+        }
+        liveRetry?.cancel();liveRetry=null
+        livePrepared = false
+        invalidateRequest()
+        liveGeneration = generation
+        try {
+            livePrepared = true
+            livePlayer.prepareLive(liveGeneration, spec, liveIntent == PlaybackIntent.PLAY)
+            status = if (liveIntent == PlaybackIntent.PLAY) PlaybackStatus.BUFFERING else PlaybackStatus.PAUSED
+            error = null
+        } catch (_: Exception) {
+            livePrepared = false
+            status = PlaybackStatus.ERROR
+            error = PlaybackFailure(PlaybackErrorKind.PLAYBACK)
+        }
+        emit()
+    }
+
+    private fun scheduleLiveFallback(failure: PlaybackFailure): Boolean {
+        val current = liveSpec ?: return false
+        if (closed || failure.stopRequested || failure.kind != PlaybackErrorKind.NETWORK ||
+            failure.diagnostic == "LIVE_URL_POLICY" || liveIntent != PlaybackIntent.PLAY
+        ) return false
+        val originGeneration = liveRevocationAtStart
+        val candidates = liveBackups(current.channelKey)
+        if (stopForRevokedTransition()) return true
+        if (!liveApproval(current) || liveRevocationGeneration(current) != originGeneration) {
+            stop()
+            return true
+        }
+        val next = candidates.firstOrNull {
+            it !in liveAttempted && liveApproval(it)
+        } ?: return false
+        liveAttempted += next
+        liveRetry?.cancel();liveRetry=null
+        liveRetryAttempts = 0
+        livePrepared = false
+        liveTransitionRevocations[current] = originGeneration
+        liveSpec = next
+        liveRevocationAtStart = liveRevocationGeneration(next)
+        liveIntent = PlaybackIntent.PLAY
+        currentTitle = next.channelKey
+        diagnostics = "Переключаемся на одобренный резерв: ${next.streamId}."
+        error = null
+        prepareLive()
+        return true
+    }
+
+    private fun scheduleLiveRetry(failure: PlaybackFailure): Boolean {
+        val spec = liveSpec ?: return false
+        if (closed || failure.stopRequested || failure.onlineRecovery != OnlineRecovery.NETWORK ||
+            liveIntent != PlaybackIntent.PLAY || liveRetryAttempts >= 3
+        ) return false
+        liveRetryAttempts++
+        val wait = (1_000L shl (liveRetryAttempts - 1).coerceAtMost(5)).coerceAtMost(30_000L)
+        liveRetry?.cancel()
+        livePrepared = false
+        invalidateRequest()
+        val request = generation
+        status = PlaybackStatus.BUFFERING
+        error = null
+        diagnostics = "Восстанавливаем прямой эфир. Попытка $liveRetryAttempts через ${wait / 1000} с."
+        emit()
+        liveRetry = scope.launch {
+            delay(wait)
+            if (!closed && generation == request && liveSpec == spec && liveIntent == PlaybackIntent.PLAY) {
+                liveRetry = null
+                if (liveApproval(spec) && !hasNewLiveRevocation(spec)) prepareLive() else stop()
+            }
+        }
+        return true
+    }
+
     fun onSessionChanged() {
-        if (closed || startupStorageBlocked) return
+        if (closed || startupStorageBlocked || liveSpec != null) return
         if (!authorizationGate() && currentNeedsYouTubeSession()) {
             if (state.intent != PlaybackIntent.STOP && !state.finished) {
                 status = PlaybackStatus.WAITING_FOR_SESSION
@@ -253,7 +544,12 @@ class PlaybackCoordinator(
     }
 
     fun pauseResume() {
-        if (closed || state.currentItem == null) return
+        if (closed) return
+        if (liveSpec != null) {
+            if (liveIntent == PlaybackIntent.PLAY) pauseLive() else resumeLive()
+            return
+        }
+        if (state.currentItem == null) return
         if (state.intent != PlaybackIntent.PLAY) {
             play()
             return
@@ -268,7 +564,7 @@ class PlaybackCoordinator(
     }
 
     fun next() {
-        if (closed || state.items.isEmpty()) return
+        if (closed || liveSpec != null || state.items.isEmpty()) return
         state = captureProgress(state).next()
         currentTitle = ""
         diagnostics = ""
@@ -286,6 +582,10 @@ class PlaybackCoordinator(
 
     fun stop() {
         if (closed) return
+        if (liveSpec != null) {
+            exitLive(resumeProgramme = false)
+            return
+        }
         savePosition()
         state = state.stop()
         currentTitle = ""
@@ -300,6 +600,7 @@ class PlaybackCoordinator(
 
     fun clearAll(expectedVersion: Long): Boolean {
         if (closed || state.version != expectedVersion) return false
+        if (liveSpec != null) discardLive()
         var cleared = QueueState.Empty.copy(version = state.version + 1, batchReceipts = state.batchReceipts, progress=state.progress, favorites=state.favorites, childScreen=ChildScreen(state.childScreen.enabled))
         cleared = commitState(cleared)
         state = cleared
@@ -321,6 +622,7 @@ class PlaybackCoordinator(
 
     fun playNow(videoId: String) {
         if (closed) return
+        if (liveSpec != null) discardLive()
         state = captureProgress(state).playNow(QueueItem(UUID.randomUUID().toString(), videoId))
         currentTitle = ""
         diagnostics = ""
@@ -348,9 +650,10 @@ class PlaybackCoordinator(
         val now=System.currentTimeMillis();val receipts=state.batchReceipts.filter { now-it.createdAtMs<=86_400_000 }
         if(receipts.size>=1000)return BatchAddResult.RECEIPT_LIMIT
         var updated=captureProgress(state).copy(currentIndex=index,activeGroupId=groupId,positionMs=positionMs,intent=if(play)PlaybackIntent.PLAY else PlaybackIntent.STOP,
-            onlineGroupId=groupId.takeIf { onlinePlaylist },activeOnlineEntry=null,
+            onlineGroupId=groupId.takeIf { onlinePlaylist },activeOnlineEntry=null,repeatsCompleted=0,
             finished=false,playNext=null,version=state.version+1,batchReceipts=receipts+BatchReceipt(key,fingerprint,now))
         try {updated = commitState(updated)} catch (_:Exception){return BatchAddResult.STORAGE_ERROR}
+        if(liveSpec!=null)discardLive()
         state=updated;invalidateRequest();currentTitle="";diagnostics="";error=null;refreshAttempted=false;status=PlaybackStatus.STOPPED;emit()
         if(play)prepareCurrent()
         return BatchAddResult.APPLIED
@@ -401,7 +704,10 @@ class PlaybackCoordinator(
             childScreen=state.childScreen.copy(groupIds=state.childScreen.groupIds.filter { it!=groupId }),playNext=state.playNext?.takeIf { next -> items.any { it.videoId==next.videoId } },version=state.version+1,batchReceipts=receipts+BatchReceipt(key,fingerprint,now))
         try {updated = commitState(updated)} catch (_:Exception){return BatchAddResult.STORAGE_ERROR}
         state=updated
-        if(stop){invalidateRequest();currentTitle="";diagnostics="";error=null;status=PlaybackStatus.STOPPED}
+        if(stop){
+            if(liveSpec!=null)discardLive() else invalidateRequest()
+            currentTitle="";diagnostics="";error=null;status=PlaybackStatus.STOPPED
+        }
         emit();return BatchAddResult.APPLIED
     }
 
@@ -496,9 +802,21 @@ class PlaybackCoordinator(
         generation++
         extractionJob?.cancel()
         onlineRetry?.cancel();onlineRetry=null
+        liveRetry?.cancel();liveRetry=null
+        livePrepared = false
     }
 
     override fun onEnded(generation: Long) {
+        if (liveSpec != null) {
+            if (!isCurrentLiveRequest(generation)) return
+            livePrepared = false
+            liveIntent = PlaybackIntent.STOP
+            diagnostics = ""
+            status = PlaybackStatus.ENDED
+            error = null
+            emit()
+            return
+        }
         if (!isCurrentPlayerRequest(generation)) return
         val stopping = state.stopAfterCurrent
         state = captureProgress(state, completed = true).afterCompletion()
@@ -519,6 +837,10 @@ class PlaybackCoordinator(
     }
 
     override fun onError(generation: Long, failure: PlaybackFailure) {
+        if (liveSpec != null) {
+            handleLiveError(generation, failure)
+            return
+        }
         if (!isCurrentPlayerRequest(generation)) return
         savePosition()
         if(failure.stopRequested) {
@@ -531,6 +853,27 @@ class PlaybackCoordinator(
             return
         }
         preparedItemId = null
+        status = PlaybackStatus.ERROR
+        error = failure
+        emit()
+    }
+
+    private fun handleLiveError(generation: Long, failure: PlaybackFailure) {
+        val spec = liveSpec ?: return
+        if (!isCurrentLiveRequest(generation)) return
+        livePrepared = false
+        if (stopForRevokedTransition()) return
+        if (!liveApproval(spec) || hasNewLiveRevocation(spec)) {
+            stop()
+            return
+        }
+        if (scheduleLiveRetry(failure)) return
+        if (scheduleLiveFallback(failure)) return
+        diagnostics = if (liveAttempted.size > 1) {
+            "Разрешённые резервы не помогли. Автоматическое переключение остановлено."
+        } else {
+            "Автоматическое восстановление остановлено после ограниченного числа попыток."
+        }
         status = PlaybackStatus.ERROR
         error = failure
         emit()
@@ -565,6 +908,17 @@ class PlaybackCoordinator(
     }
 
     override fun onFirstFrame(generation: Long) {
+        if (liveSpec != null) {
+            if (!isCurrentLiveRequest(generation)) return
+            if (stopForRevokedTransition()) return
+            liveTransitionRevocations.clear()
+            liveRetryAttempts = 0
+            diagnostics = ""
+            status = if (liveIntent == PlaybackIntent.PLAY) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
+            error = null
+            emit()
+            return
+        }
         if (!isCurrentPlayerRequest(generation)) return
         status = if (state.intent == PlaybackIntent.PLAY) {
             PlaybackStatus.PLAYING
@@ -576,6 +930,14 @@ class PlaybackCoordinator(
     }
 
     override fun onPlaying(generation: Long) {
+        if (liveSpec != null) {
+            if (!isCurrentLiveRequest(generation) || liveIntent != PlaybackIntent.PLAY) return
+            liveRetryAttempts = 0
+            status = PlaybackStatus.PLAYING
+            error = null
+            emit()
+            return
+        }
         if (!isCurrentPlayerRequest(generation) || state.intent != PlaybackIntent.PLAY) return
         status = PlaybackStatus.PLAYING
         error = null
@@ -583,12 +945,24 @@ class PlaybackCoordinator(
     }
 
     override fun onBuffering(generation: Long) {
+        if (liveSpec != null) {
+            if (!isCurrentLiveRequest(generation) || liveIntent != PlaybackIntent.PLAY) return
+            status = PlaybackStatus.BUFFERING
+            emit()
+            return
+        }
         if (!isCurrentPlayerRequest(generation) || state.intent != PlaybackIntent.PLAY) return
         status = PlaybackStatus.BUFFERING
         emit()
     }
 
     override fun onDiagnostics(generation: Long, diagnostics: String) {
+        if (liveSpec != null) {
+            if (!isCurrentLiveRequest(generation)) return
+            this.diagnostics = diagnostics
+            emit()
+            return
+        }
         if (!isCurrentPlayerRequest(generation)) return
         this.diagnostics = diagnostics
         emit()
@@ -652,6 +1026,7 @@ class PlaybackCoordinator(
         !item.local && (state.onlinePlaybackRequested || onlinePlayback(item.videoId))
 
     private fun prepareCurrent(preserveRefreshAttempt: Boolean = false) {
+        if (liveSpec != null) return
         val current = state.currentItem ?: return
         val selectedSource = when {
             current.local -> localSource
@@ -696,12 +1071,15 @@ class PlaybackCoordinator(
     }
 
     private fun isCurrentExtraction(generation: Long, queueItemId: String): Boolean =
-        !closed && this.generation == generation && state.currentItem?.queueItemId == queueItemId
+        !closed && liveSpec == null && this.generation == generation && state.currentItem?.queueItemId == queueItemId
 
     private fun isCurrentPlayerRequest(generation: Long): Boolean {
         val current = state.currentItem ?: return false
-        return !closed && this.generation == generation && preparedItemId == current.queueItemId
+        return !closed && liveSpec == null && this.generation == generation && preparedItemId == current.queueItemId
     }
+
+    private fun isCurrentLiveRequest(generation: Long): Boolean =
+        !closed && liveSpec != null && livePrepared && this.generation == generation && liveGeneration == generation
 
     private fun persist() {
         state = state.copy(version = state.version + 1)
@@ -715,7 +1093,7 @@ class PlaybackCoordinator(
     }
 
     fun currentSnapshot(): CoordinatorSnapshot = CoordinatorSnapshot(
-        queueState = if(preparedItemId==state.currentItem?.queueItemId && preparedItemId!=null && !state.finished && player.durationMs()!=null && player.isSeekable()) state.withPosition(player.currentPositionMs()) else state,
+        queueState = if(liveSpec == null && preparedItemId==state.currentItem?.queueItemId && preparedItemId!=null && !state.finished && player.durationMs()!=null && player.isSeekable()) state.withPosition(player.currentPositionMs()) else state,
         status = status,
         localPlayback = localPlayback,
         currentTitle = currentTitle,
@@ -724,8 +1102,19 @@ class PlaybackCoordinator(
         generation = generation,
         storageWarning = storageWarning,
         updatedAtMs = updatedAtMs,
-        durationMs = if(preparedItemId!=null && preparedItemId==state.currentItem?.queueItemId)player.durationMs() else null,
-        bufferedPositionMs = if(preparedItemId!=null && preparedItemId==state.currentItem?.queueItemId)player.bufferedPositionMs() else null,
-        seekable = preparedItemId!=null && preparedItemId==state.currentItem?.queueItemId && !state.finished && state.intent!=PlaybackIntent.STOP && player.isSeekable(),
+        durationMs = if(liveSpec == null && preparedItemId!=null && preparedItemId==state.currentItem?.queueItemId)player.durationMs() else null,
+        bufferedPositionMs = if(liveSpec == null && preparedItemId!=null && preparedItemId==state.currentItem?.queueItemId)player.bufferedPositionMs() else null,
+        seekable = liveSpec == null && preparedItemId!=null && preparedItemId==state.currentItem?.queueItemId && !state.finished && state.intent!=PlaybackIntent.STOP && player.isSeekable(),
+        live = liveSpec?.let { LiveSnapshot(it, liveIntent) },
     )
 }
+
+private data class LiveReturnContext(
+    val queueItemId: String?,
+    val positionMs: Long,
+    val intent: PlaybackIntent,
+    val finished: Boolean,
+    val activeGroupId: String?,
+    val currentTitle: String,
+    val diagnostics: String,
+)

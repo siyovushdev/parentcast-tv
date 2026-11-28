@@ -28,7 +28,7 @@
 
     <div id="controlSection" hidden>
         <nav class="section-nav" aria-label="Разделы пульта">
-            <a href="#queueSection">Моя программа</a><a href="#addYoutubeSection">YouTube / VK</a><a href="#playlistHeading">Плейлисты</a><a href="#localSection">Свои видео / USB</a><a href="#downloadsSection">Загрузки</a>
+            <a href="#queueSection">Моя программа</a><a href="#iptvSection">Телевидение</a><a href="#addYoutubeSection">YouTube / VK</a><a href="#playlistHeading">Плейлисты</a><a href="#localSection">Свои видео / USB</a><a href="#downloadsSection">Загрузки</a>
         </nav>
         <div class="section-tools controls" aria-label="Вид разделов">
             <button type="button" id="collapseSections" class="secondary">Свернуть все блоки</button>
@@ -68,6 +68,83 @@
                 <button data-playback="NEXT">Следующий</button>
                 <button data-playback="STOP" class="danger">Стоп</button>
             </div>
+        </section>
+
+        <section id="iptvSection" class="card" aria-labelledby="iptvHeading">
+            <details class="section-panel" data-section="iptv" open>
+                <summary><h2 id="iptvHeading">Телевидение</h2></summary>
+                <div class="section-body">
+                    <p class="muted">На телевизоре доступны каналы с разрешёнными потоками. Отметьте нужные каналы или потоки и нажмите «Одобрить выбранные».</p>
+                    <div id="iptvLive" class="iptv-live" hidden>
+                        <h3 id="iptvLiveTitle">Прямой эфир</h3>
+                        <p id="iptvLiveStatus" class="status"></p>
+                        <p id="iptvLiveError" class="error"></p>
+                        <div class="actions">
+                            <button id="iptvLivePlay">Смотреть</button>
+                            <button id="iptvLivePause">Пауза / продолжить</button>
+                            <button id="iptvLiveStop" class="danger">Стоп</button>
+                            <button id="iptvReturnVideo" class="secondary">Вернуться к видео</button>
+                        </div>
+                    </div>
+                    <div class="row iptv-tools">
+                        <label>Поиск <input id="iptvSearch" type="search" autocomplete="off" placeholder="Канал, язык или источник"></label>
+                        <label>Показ <select id="iptvFilter"><option value="all">Все кандидаты</option><option value="mine">Мои каналы</option><option value="favorites">Избранное</option></select></label>
+                        <label>Сортировка <select id="iptvSort"><option value="manual">Порядок на ТВ</option><option value="name">Название А–Я</option><option value="language">Язык</option><option value="favorite">Сначала избранное</option></select></label>
+                        <button id="iptvRefresh" type="button" class="secondary">Обновить</button>
+                        <button id="iptvReload" type="button" class="secondary">Перечитать хранилище</button>
+                        <button id="iptvEpgRefresh" type="button" class="secondary">Обновить программу</button>
+                        <button id="iptvImportCancelAll" type="button" class="secondary">Отменить предпросмотры</button>
+                    </div>
+                    <p id="iptvEpgStatus" class="muted small" role="status">Программа ещё не обновлялась. Отсутствие EPG не мешает эфиру.</p>
+                    <details class="iptv-import">
+                        <summary>Каталоги и импорт — предпросмотр перед изменением</summary>
+                        <div class="iptv-import-grid">
+                            <section>
+                                <h3>IPTV-org и Nexus</h3>
+                                <p class="muted small">Поиск выполняется только по запросу. Nexus — дополнительная проверка CI, не доказательство домашней доступности.</p>
+                                <label>Запрос <input id="iptvOrgQuery" type="search" autocomplete="off" placeholder="Название, язык или channel id"></label>
+                                <button id="iptvOrgPreview" type="button">Получить предпросмотр</button>
+                                <button id="iptvKidsPreview" type="button" class="secondary">Найти детские каналы</button>
+                                <p id="iptvOrgPreviewMessage" class="message status" role="status" aria-live="polite"></p>
+                            </section>
+                            <section>
+                                <h3>Ручной HTTPS HLS URL</h3>
+                                <label>Название <input id="iptvManualName" autocomplete="off" maxlength="200" placeholder="Название канала"></label>
+                                <label>Язык <input id="iptvManualLanguage" autocomplete="off" maxlength="3" value="und"></label>
+                                <label>URL .m3u8 <input id="iptvManualUrl" type="url" autocomplete="off" maxlength="2048" placeholder="https://…/playlist.m3u8"></label>
+                                <button id="iptvManualPreview" type="button">Показать кандидата</button>
+                            </section>
+                            <section>
+                                <h3>M3U</h3>
+                                <label>HTTPS-ссылка на M3U (необязательно) <input id="iptvM3uUrl" type="url" autocomplete="off" maxlength="2048" placeholder="https://…/channels.m3u"></label>
+                                <label>Текст M3U <textarea id="iptvM3uText" rows="5" placeholder="#EXTM3U\n#EXTINF:-1 tvg-id=&quot;channel&quot;,Название\nhttps://…/playlist.m3u8"></textarea></label>
+                                <label>Локальный файл .m3u/.m3u8 <input id="iptvM3uFile" type="file" accept=".m3u,.m3u8"></label>
+                                <button id="iptvM3uPreview" type="button">Прочитать и показать</button>
+                            </section>
+                        </div>
+                        <div id="iptvImportPreview" hidden>
+                            <h3>Предпросмотр импорта</h3>
+                            <p id="iptvImportSummary" class="status"></p>
+                            <div id="iptvImportChanges"></div>
+                            <div id="iptvImportIssues" class="error"></div>
+                            <div id="iptvImportCandidates"></div>
+                            <button id="iptvImportApply" type="button">Применить выбранное</button>
+                            <p class="muted small">Применение меняет только каталог кандидатов. Разрешение ребёнку и запуск эфира остаются отдельными действиями.</p>
+                        </div>
+                    </details>
+                    <p id="iptvMessage" class="message" role="status" aria-live="polite"></p>
+                    <div class="iptv-approval-toolbar">
+                        <div class="controls">
+                            <button id="iptvApproveSelected" type="button" disabled>Одобрить выбранные</button>
+                            <button id="iptvClearApprovalSelection" type="button" class="secondary" disabled>Снять выбор</button>
+                            <span id="iptvApprovalCount" class="muted small" aria-live="polite"></span>
+                        </div>
+                        <p id="iptvApprovalMessage" class="message small" role="status"></p>
+                    </div>
+                    <div id="iptvChannels"></div>
+                    <button type="button" class="secondary section-close" data-section-close>Свернуть блок ↑</button>
+                </div>
+            </details>
         </section>
 
         <section id="downloadsSection" class="card" aria-labelledby="preparedHeading">
@@ -235,6 +312,7 @@
 </main>
 <script src="/thumbnails.js"></script>
 <script src="/app.js"></script>
+<script src="/iptv.js"></script>
 <script src="/media.js"></script>
 <script src="/sections.js"></script>
 <script src="/groups.js"></script>

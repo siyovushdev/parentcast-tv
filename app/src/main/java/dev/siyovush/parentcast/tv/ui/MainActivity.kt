@@ -152,7 +152,7 @@ open class MainActivity : Activity() {
 
 
         playerRoot = layoutInflater.inflate(R.layout.activity_player, null)
-        childLibrary = ChildLibraryView(this,::openChildGroup) { groupId, complete ->
+        childLibrary = ChildLibraryView(this,::openChildGroup,::openChildChannel) { groupId, complete ->
             val runtime=serviceRuntime
             val group=latestSnapshot.queueState.groups.find { it.id==groupId }
             if(runtime!=null && group!=null)scope.launch {
@@ -263,6 +263,10 @@ open class MainActivity : Activity() {
         if (retired || !ownerReady) return true
         if (debugVisible && !parentGate.authorized()) { showPlayer(); return true }
         if (!debugVisible && parentDialog == null) {
+            if (latestSnapshot.live != null && event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
+                if (event.action == KeyEvent.ACTION_UP) coordinator.stop()
+                return true
+            }
             if (event.keyCode in setOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_CENTER)) {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     if (event.isLongPress) {
@@ -272,8 +276,11 @@ open class MainActivity : Activity() {
                     }
                 } else if (event.action == KeyEvent.ACTION_UP && heldParentKey == event.keyCode) {
                     heldParentKey = null; handler.removeCallbacks(parentHold)
-                    if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && childLibrary.visibility==View.VISIBLE)
+                    if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && childLibrary.visibility==View.VISIBLE) {
                         childLibrary.findFocus()?.performClick()
+                    } else if(event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER && latestSnapshot.live!=null) {
+                        coordinator.pauseResume()
+                    }
                 }
                 return true
             }
@@ -321,7 +328,8 @@ open class MainActivity : Activity() {
     private fun handleParentBack() {
         if (!ownerReady) return
         if (parentDialog != null) parentDialog?.dismiss() else if (debugVisible) showPlayer()
-        else if(latestSnapshot.queueState.childScreen.enabled) {
+        else if (latestSnapshot.live != null) coordinator.stop()
+        else if(latestSnapshot.live == null && (latestSnapshot.queueState.childScreen.enabled || hasApprovedChannels())) {
             if(childLibrary.visibility==View.VISIBLE) {
                 if(latestSnapshot.queueState.currentItem!=null && latestSnapshot.queueState.intent!=dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP) {
                     childBrowseRequested=false;renderChildLibrary(latestSnapshot)
@@ -741,11 +749,15 @@ open class MainActivity : Activity() {
         playerStatus.visibility = if (playerMessage == null) View.GONE else View.VISIBLE
         playerStatus.text = playerMessage.orEmpty()
 
+        val live = snapshot.live
+
         debugStatus.text = debugStatusText(snapshot)
         renderSessionStatus()
         storageWarning.visibility = if (snapshot.storageWarning) View.VISIBLE else View.GONE
         val current = snapshot.queueState.currentItem
-        currentItem.text = if (current == null) {
+        currentItem.text = if (live != null) {
+            "Прямой эфир: ${serviceRuntime?.iptv?.catalog?.channel(live.spec.channelKey)?.name ?: live.spec.channelKey}"
+        } else if (current == null) {
             getString(R.string.debug_empty)
         } else {
             buildString {
@@ -764,10 +776,13 @@ open class MainActivity : Activity() {
 
     private fun renderChildLibrary(snapshot:CoordinatorSnapshot) {
         val q=snapshot.queueState
-        val show=!debugVisible && q.childScreen.enabled && (childBrowseRequested || q.intent==dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP || q.finished || q.items.isEmpty())
+        val channels=approvedChannelCards(serviceRuntime?.iptv?.catalog ?: dev.siyovush.parentcast.tv.iptv.IptvCatalog.Empty)
+        childLibrary.renderChannels(channels)
+        val show=!debugVisible && snapshot.live==null && (q.childScreen.enabled || channels.isNotEmpty()) &&
+            (childBrowseRequested || q.intent==dev.siyovush.parentcast.tv.queue.PlaybackIntent.STOP || q.finished || q.items.isEmpty())
         val appeared=show && childLibrary.visibility!=View.VISIBLE
         childLibrary.visibility=if(show)View.VISIBLE else View.GONE
-        if(!q.childScreen.enabled)childBrowseRequested=false
+        if(!q.childScreen.enabled && channels.isEmpty())childBrowseRequested=false
         if(!show)return
         val allowed=q.childScreen.groupIds.toSet()
         childLibrary.render(q.groups.filter { it.id in allowed }.map { group ->
@@ -777,6 +792,20 @@ open class MainActivity : Activity() {
         })
         if(appeared)childLibrary.focusFirst()
     }
+
+    private fun openChildChannel(spec: dev.siyovush.parentcast.tv.iptv.LiveStreamSpec) {
+        if(!ownerReady || debugVisible || retired)return
+        val runtime=serviceRuntime ?: return
+        if(!runtime.iptv.isApproved(spec)) {
+            android.widget.Toast.makeText(this,"Этот поток не разрешён родителем.",android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        childBrowseRequested=false
+        coordinator.playLive(spec)
+    }
+
+    private fun hasApprovedChannels():Boolean =
+        serviceRuntime?.iptv?.catalog?.childVisibleChannels?.isNotEmpty() == true
 
     private fun openChildGroup(id:String) {
         if(!ownerReady || debugVisible || retired)return
