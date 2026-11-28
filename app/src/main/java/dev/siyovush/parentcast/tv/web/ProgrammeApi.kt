@@ -15,7 +15,7 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
         val s=snapshot.queueState
         val ids=(s.items.map { it.videoId }+s.progress.keys).distinct()
         // Use the same pure transition as playback, including one-shot return context.
-        val next=if(s.finished || s.stopAfterCurrent)null else s.next().takeUnless { it.finished }
+        val next=if(s.finished || s.stopAfterCurrent)null else s.copy(intent=PlaybackIntent.PLAY).afterCompletion().takeUnless { it.finished }
         return JSONObject().put("queueVersion",s.version).put("looseVideoIds",JSONArray(s.looseVideoIds()))
             .put("groups",JSONArray().apply { s.groups.forEach { put(ProgrammeCodec.group(it)) } })
             .put("videos",JSONArray().apply { ids.forEach { id ->
@@ -30,6 +30,8 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
             .put("nextVideoId",next?.currentItem?.videoId ?: JSONObject.NULL)
             .put("nextGroupId",next?.activeGroupId ?: JSONObject.NULL)
             .put("stopAfterCurrent",s.stopAfterCurrent)
+            .put("repeatMode",s.repeatMode.name)
+            .put("onlinePlaylist",s.onlinePlaylistActive)
             .put("childScreen",JSONObject().put("enabled",s.childScreen.enabled).put("groupIds",JSONArray(s.childScreen.groupIds)))
             .put("undo",JSONObject().put("available",s.undo!=null).put("id",s.undo?.id ?: JSONObject.NULL).put("label",s.undo?.label ?: ""))
     }
@@ -48,6 +50,7 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "FAVORITE_VIDEO" -> setOf("videoId","value")
                 "PLAY_NEXT" -> setOf("videoId")
                 "STOP_AFTER_CURRENT" -> setOf("value")
+                "SET_REPEAT" -> setOf("mode")
                 "BOOKMARK_ADD" -> setOf("videoId","name","positionMs")
                 "BOOKMARK_DELETE" -> setOf("videoId","bookmarkId")
                 "UNDO" -> setOf("undoId")
@@ -69,6 +72,7 @@ internal class ProgrammeApi(private val coordinator: PlaybackCoordinator, privat
                 "FAVORITE_VIDEO" -> ProgrammeCommand.Favorite(text(json,"videoId",100),bool(json,"value"))
                 "PLAY_NEXT" -> ProgrammeCommand.PlayNext(optionalText(json,"videoId",100))
                 "STOP_AFTER_CURRENT" -> ProgrammeCommand.StopAfter(bool(json,"value"))
+                "SET_REPEAT" -> ProgrammeCommand.Repeat(RepeatMode.valueOf(text(json,"mode",10)))
                 "BOOKMARK_ADD" -> ProgrammeCommand.AddBookmark(text(json,"videoId",100),text(json,"name",100),long(json,"positionMs"))
                 "BOOKMARK_DELETE" -> ProgrammeCommand.DeleteBookmark(text(json,"videoId",100),text(json,"bookmarkId",40))
                 "UNDO" -> ProgrammeCommand.Undo(text(json,"undoId",40))

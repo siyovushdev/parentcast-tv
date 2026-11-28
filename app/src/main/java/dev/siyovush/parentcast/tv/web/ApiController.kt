@@ -42,7 +42,7 @@ internal class ApiController(
     private val programme: ProgrammeApi? = null,
     private val covers: PlaylistCovers? = null,
     private val online: OnlineVideoApi? = null,
-    private val streamingState: ((String?,StorageAvailability?) -> JSONObject)? = null,
+    private val streamingState: ((CoordinatorSnapshot, StorageAvailability?) -> JSONObject)? = null,
 ) {
     private class CommandLock(var users:Int=0)
     private val commandLocks=mutableMapOf<String,CommandLock>()
@@ -158,19 +158,24 @@ internal class ApiController(
             "/api/queue/move" -> mutation(request, device) { json -> movePending(json) }
             "/api/queue/select" -> mutation(request, device) { json ->
                 try {
+                    val onlinePlaylist = if (json.has("onlinePlaylist")) {
+                        json.get("onlinePlaylist") as? Boolean ?: throw IllegalArgumentException()
+                    } else false
                     if(json.optBoolean("play") && displayReady?.invoke()==false) 409 to error("OPEN_PLAYER_ON_TV")
                     else if(json.optBoolean("play") && prepared != null && dispatcher.call {
                         coordinator.batchReplay(commandStorageKey(request,device,json),requestFingerprint(json)) == null &&
                             coordinator.currentSnapshot().queueState.version == json.optLong("queueVersion",-1) &&
-                            coordinator.currentSnapshot().queueState.items.find { it.queueItemId == json.optString("queueItemId") }?.let { !prepared.canPlay(it.videoId) } == true
+                            coordinator.currentSnapshot().queueState.items.find { it.queueItemId == json.optString("queueItemId") }?.let {
+                                (!onlinePlaylist || it.local) && !prepared.canPlay(it.videoId)
+                            } == true
                     }) 409 to error("VIDEO_NOT_READY")
-                    else when(dispatcher.call {coordinator.selectQueued(json.optString("queueItemId"),json.optLong("queueVersion",-1),json.optLong("positionMs",0),json.optBoolean("play"),commandStorageKey(request,device,json),requestFingerprint(json),json.optString("groupId").takeIf { it.isNotBlank() })}) {
+                    else when(dispatcher.call {coordinator.selectQueued(json.optString("queueItemId"),json.optLong("queueVersion",-1),json.optLong("positionMs",0),json.optBoolean("play"),commandStorageKey(request,device,json),requestFingerprint(json),json.optString("groupId").takeIf { it.isNotBlank() }, onlinePlaylist)}) {
                         dev.siyovush.parentcast.tv.queue.BatchAddResult.APPLIED,dev.siyovush.parentcast.tv.queue.BatchAddResult.REPLAY -> 200 to stateBody()
                         dev.siyovush.parentcast.tv.queue.BatchAddResult.CONFLICT -> conflict()
                         dev.siyovush.parentcast.tv.queue.BatchAddResult.KEY_REUSED -> 409 to error("IDEMPOTENCY_KEY_REUSED")
                         else -> 503 to error("COMMAND_STORAGE_ERROR")
                     }
-                } catch (_:IllegalArgumentException){badRequest()}
+                } catch (_:IllegalArgumentException){badRequest()} catch (_:org.json.JSONException){badRequest()}
             }
             "/api/queue/group-remove" -> mutation(request,device) { json ->
                 try {
@@ -362,7 +367,7 @@ internal class ApiController(
         return snapshotJson(snapshot,storage).apply {
             programme?.let { put("programme",it.state(snapshot)) }
             prepared?.let { put("prepared", it.state(checkNotNull(storage))) }
-            streamingState?.let { put("streaming",it(snapshot.queueState.currentItem?.videoId,storage)) }
+            streamingState?.let { put("streaming",it(snapshot,storage)) }
             connectUrls?.let { put("connectUrls", JSONArray(it())) }
             displayReady?.let { put("displayReady", it()) }
         }.toString()

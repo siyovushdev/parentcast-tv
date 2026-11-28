@@ -191,6 +191,10 @@ function renderExperience(){
     const current=state.items[state.currentIndex],group=(state.groups||[]).find(g=>g.id===state.activeGroupId),ids=group?.videoIds||p?.looseVideoIds||[];const ready=ids.map(programmeItem).filter(Boolean).filter(videoReady),known=ready.filter(e=>Number.isFinite(e.durationSeconds));byId("offlineProgrammeDuration").textContent=`Готово офлайн: ${ready.length} видео · ${formatDuration(known.reduce((sum,e)=>sum+e.durationSeconds,0))}${known.length<ready.length?" + длительность уточняется":""}`;
     const buffered=Number(state.bufferedPositionMs),duration=Number(state.durationMs);byId("bufferedProgress").max=Math.max(1,duration||1);byId("bufferedProgress").value=Number.isFinite(buffered)?Math.min(duration||buffered,buffered):0;byId("bufferedLabel").textContent=Number.isFinite(buffered)&&duration>0?"В буфере до "+resumeTime(buffered):"";
     byId("stopAfterCurrent").checked=!!p?.stopAfterCurrent;byId("stopAfterCurrent").disabled=experienceBusy||!p;byId("currentBookmarks").disabled=!current||!p;
+    const repeat = byId("repeatMode");
+    repeat.value = p?.repeatMode || "OFF";
+    repeat.disabled = experienceBusy || !p || !current;
+    repeat.querySelector('[value="PLAYLIST"]').disabled = !group && repeat.value !== "PLAYLIST";
     const planned=p?.playNextVideoId?programmeItem(p.playNextVideoId):null;
     const authoritativeNext=!!p&&Object.prototype.hasOwnProperty.call(p,"nextVideoId");
     const next=authoritativeNext?nextProgrammeItem():planned;
@@ -210,6 +214,15 @@ function initializeExperience(){
     const duration=exNode("p","muted small");duration.id="offlineProgrammeDuration";byId("playbackTimeline").before(duration);const streamText=exNode("p","notice small");streamText.id="streamingProgressText";byId("playbackTimeline").before(streamText);
     const buffered=exNode("progress","buffered-progress");buffered.id="bufferedProgress";buffered.setAttribute("aria-label","Подготовлено в буфере до позиции");const bufferLabel=exNode("small","muted");bufferLabel.id="bufferedLabel";byId("playheadSlider").before(buffered);byId("playheadSlider").after(bufferLabel);
     const controls=exNode("div","controls playback-extras"),stopLabel=exNode("label","checkbox-label"),stop=exNode("input");stop.id="stopAfterCurrent";stop.type="checkbox";stop.addEventListener("change",()=>run(()=>programmeCommand("STOP_AFTER_CURRENT",{value:stop.checked})));stopLabel.append(stop,document.createTextNode("Остановиться после этого ролика"));const bookmarks=exButton("Закладки",()=>bookmarkDialog(state.items[state.currentIndex]?.videoId));bookmarks.id="currentBookmarks";controls.append(stopLabel,bookmarks);byId("playbackTimeline").after(controls);
+    const repeat = exNode("select");
+    repeat.id = "repeatMode";
+    for (const [value, label] of [["OFF", "Выключен"], ["ONE", "Один ролик"], ["PLAYLIST", "Плейлист"]]) {
+        const option = exNode("option", "", label);
+        option.value = value;
+        repeat.append(option);
+    }
+    repeat.addEventListener("change", () => run(() => programmeCommand("SET_REPEAT", {mode: repeat.value})));
+    addLabel(controls, "Повтор", repeat);
     const clearNext=exButton("Вернуть следующий по порядку",()=>programmeCommand("PLAY_NEXT",{videoId:null}));clearNext.id="clearPlayNext";clearNext.hidden=true;byId("nextVideoMeta").after(clearNext);
     const child=exNode("details","card");child.append(exNode("summary","","Детский экран на телевизоре"));const childBody=exNode("div","detail-body"),enabled=exNode("input");enabled.id="childScreenEnabled";enabled.type="checkbox";const enabledLabel=exNode("label","checkbox-label");enabledLabel.append(enabled,document.createTextNode("Показывать детям разрешённые плейлисты"));const list=exNode("div");list.id="childAllowedGroups";const note=exNode("p","small muted");note.id="childSettingsMessage";childBody.append(enabledLabel,list,note);const actions=exNode("div","controls");actions.append(exButton("Сохранить",saveChildSettings,""),exButton("Отменить",()=>{childSettingsDirty=false;childSettingsKey=null;renderChildSettings();}));childBody.append(actions);child.append(childBody);document.querySelector('[data-page-panel="settings"]').prepend(child);child.addEventListener("change",()=>{if(!childSettingsDirty)childSettingsVersion=state.queueVersion;childSettingsDirty=true;renderChildSettings();});
     const manual=exButton("Открыть редактор порядка",openImportOrder);manual.id="importOrderEditor";byId("playlistOrderHint").after(manual);

@@ -33,6 +33,7 @@ class PlaybackCoordinator(
     private val autoResumeOnStartup: Boolean = true,
     private val localSource: YouTubeSource? = null,
     private val onlinePlayback: (String) -> Boolean = { false },
+    private val onlinePlaylistSource: YouTubeSource? = null,
 ) : PlaybackPlayer.Listener {
     private var state = QueueState.Empty
     private var committedState = QueueState.Empty
@@ -326,16 +327,19 @@ class PlaybackCoordinator(
     }
 
     /** Explicit parent selection, without inserting another copy into the programme. */
-    fun selectQueued(id: String, expectedVersion: Long, positionMs: Long, play: Boolean, key: String, fingerprint: String, groupId: String? = null): BatchAddResult {
+    fun selectQueued(id: String, expectedVersion: Long, positionMs: Long, play: Boolean, key: String,
+        fingerprint: String, groupId: String? = null, onlinePlaylist: Boolean = false): BatchAddResult {
         if(closed) return BatchAddResult.STORAGE_ERROR
         batchReplay(key,fingerprint)?.let { return it }
         if(state.version!=expectedVersion) return BatchAddResult.CONFLICT
         val index=state.items.indexOfFirst { it.queueItemId==id }
         require(index>=0 && positionMs in 0..604_800_000L)
         require(groupId == null || state.groups.any { it.id == groupId && state.items[index].videoId in it.videoIds })
+        require(!onlinePlaylist || (play && groupId != null && onlinePlaylistSource != null))
         val now=System.currentTimeMillis();val receipts=state.batchReceipts.filter { now-it.createdAtMs<=86_400_000 }
         if(receipts.size>=1000)return BatchAddResult.RECEIPT_LIMIT
         var updated=captureProgress(state).copy(currentIndex=index,activeGroupId=groupId,positionMs=positionMs,intent=if(play)PlaybackIntent.PLAY else PlaybackIntent.STOP,
+            onlineGroupId=groupId.takeIf { onlinePlaylist },
             finished=false,playNext=null,version=state.version+1,batchReceipts=receipts+BatchReceipt(key,fingerprint,now))
         try {updated = commitState(updated)} catch (_:Exception){return BatchAddResult.STORAGE_ERROR}
         state=updated;invalidateRequest();currentTitle="";diagnostics="";error=null;refreshAttempted=false;status=PlaybackStatus.STOPPED;emit()
@@ -382,6 +386,7 @@ class PlaybackCoordinator(
         val now=System.currentTimeMillis();val receipts=state.batchReceipts.filter {now-it.createdAtMs<=86_400_000}
         if(receipts.size>=1000)return BatchAddResult.RECEIPT_LIMIT
         var updated=state.copy(items=items,groups=groups,currentIndex=index,activeGroupId=if(stop)null else state.activeGroupId,
+            onlineGroupId=state.onlineGroupId?.takeUnless { it==groupId },
             positionMs=if(currentRemains)state.positionMs else 0,intent=if(stop)PlaybackIntent.STOP else state.intent,
             finished=if(items.isEmpty() || stop)false else state.finished,
             childScreen=state.childScreen.copy(groupIds=state.childScreen.groupIds.filter { it!=groupId }),playNext=state.playNext?.takeIf { next -> items.any { it.videoId==next.videoId } },version=state.version+1,batchReceipts=receipts+BatchReceipt(key,fingerprint,now))
@@ -487,12 +492,13 @@ class PlaybackCoordinator(
     override fun onEnded(generation: Long) {
         if (!isCurrentPlayerRequest(generation)) return
         val stopping = state.stopAfterCurrent
-        state = captureProgress(state, completed = true).next()
+        state = captureProgress(state, completed = true).afterCompletion()
         if(stopping)state=state.copy(intent=PlaybackIntent.STOP,stopAfterCurrent=false)
         currentTitle = ""
         diagnostics = ""
         error = null
         refreshAttempted = false
+        retryItem = null
         persist()
         if (state.intent == PlaybackIntent.PLAY && !state.finished) {
             prepareCurrent()
@@ -524,7 +530,7 @@ class PlaybackCoordinator(
     private fun scheduleOnlineRetry(failure:PlaybackFailure,sourceFailure:Boolean=false):Boolean {
         val item=state.currentItem ?: return false
         val mode=if(sourceFailure && failure.kind==PlaybackErrorKind.NETWORK)OnlineRecovery.NETWORK else failure.onlineRecovery
-        if(failure.stopRequested || mode==OnlineRecovery.NONE || item.local || !onlinePlayback(item.videoId) ||
+        if(failure.stopRequested || mode==OnlineRecovery.NONE || item.local || !isOnlinePlayback(item) ||
             state.intent!=PlaybackIntent.PLAY || state.finished || closed)return false
         if(retryItem!=item.queueItemId || state.positionMs>=retryAnchor+20_000) {
             retryItem=item.queueItemId;retryAnchor=state.positionMs;retryAttempts=0;containerRetries=0
@@ -541,7 +547,7 @@ class PlaybackCoordinator(
         onlineRetry=scope.launch {
             delay(wait)
             if(!closed && generation==request && state.currentItem?.queueItemId==item.queueItemId &&
-                state.intent==PlaybackIntent.PLAY && !state.finished && onlinePlayback(item.videoId)) {
+                state.intent==PlaybackIntent.PLAY && !state.finished && isOnlinePlayback(item)) {
                 onlineRetry=null
                 prepareCurrent(preserveRefreshAttempt=true)
             }
@@ -633,8 +639,16 @@ class PlaybackCoordinator(
         emit()
     }
 
+    private fun isOnlinePlayback(item: QueueItem): Boolean =
+        !item.local && (state.onlinePlaylistActive || onlinePlayback(item.videoId))
+
     private fun prepareCurrent(preserveRefreshAttempt: Boolean = false) {
         val current = state.currentItem ?: return
+        val selectedSource = when {
+            current.local -> localSource
+            state.onlinePlaylistActive -> onlinePlaylistSource
+            else -> source
+        }
         if (!authorizationGate() && currentNeedsYouTubeSession()) {
             status = PlaybackStatus.WAITING_FOR_SESSION
             emit()
@@ -649,7 +663,9 @@ class PlaybackCoordinator(
         extractionJob = scope.launch {
             try {
                 val resolved = withContext(ioDispatcher) {
-                    if (current.local) (localSource ?: error("LOCAL_SOURCE_UNAVAILABLE")).resolve(current.videoId) else source.resolve(current.videoId)
+                    checkNotNull(selectedSource) {
+                        if (current.local) "LOCAL_SOURCE_UNAVAILABLE" else "ONLINE_PLAYLIST_SOURCE_UNAVAILABLE"
+                    }.resolve(current.videoId)
                 }
                 handleResolved(requestGeneration, current.queueItemId, resolved)
             } catch (error: CancellationException) {

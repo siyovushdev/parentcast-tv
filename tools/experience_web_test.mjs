@@ -37,6 +37,7 @@ const server=http.createServer(async(req,res)=>{
   else if(body.action==='FAVORITE_VIDEO')p.videos.find(v=>v.videoId===body.videoId).favorite=body.value;
   else if(body.action==='PLAY_NEXT')p.playNextVideoId=body.videoId;
   else if(body.action==='STOP_AFTER_CURRENT')p.stopAfterCurrent=body.value;
+  else if(body.action==='SET_REPEAT')p.repeatMode=body.mode;
   else if(body.action==='CHILD_SCREEN')p.childScreen={enabled:body.enabled,groupIds:body.groupIds};
   else if(body.action==='BOOKMARK_ADD')p.videos.find(v=>v.videoId===body.videoId).bookmarks.push({id:'bm1',name:body.name,positionMs:body.positionMs});
   else if(body.action==='BOOKMARK_DELETE')p.videos.find(v=>v.videoId===body.videoId).bookmarks=[];
@@ -46,6 +47,13 @@ const server=http.createServer(async(req,res)=>{
  }
  else if(pathname==='/api/queue/group-order'){assert.equal(body.queueVersion,state.queueVersion);storeUndo();if(body.groupIds){state.groups=body.groupIds.map(id=>state.groups.find(g=>g.id===id));state.programme.groups=state.groups;}else state.groups.find(g=>g.id===body.groupId).videoIds=body.videoIds;changed();result=state;}
  else if(pathname==='/api/queue/group-remove'){assert.equal(body.queueVersion,state.queueVersion);state.groups=state.groups.filter(g=>g.id!==body.groupId);state.programme.groups=state.groups;changed();result=state;}
+ else if(pathname==='/api/queue/select'){
+  assert.equal(body.queueVersion,state.queueVersion);
+  state.currentIndex=state.items.findIndex(item=>item.queueItemId===body.queueItemId);
+  state.activeGroupId=body.groupId;state.positionMs=body.positionMs;state.status='LOADING';state.intent='PLAY';
+  state.programme.onlinePlaylist=body.onlinePlaylist===true;
+  changed();result=state;
+ }
  else if(pathname==='/api/prepared'){assert.equal(body.queueVersion,state.queueVersion);assert.equal(body.storageVersion,storage.storageVersion);assert(body.videoIds.length>0);result=state.prepared;}
  else if(pathname==='/api/video/preview')result={preview:{...clip,status:'LOADING'}};
  else if(pathname.startsWith('/api/video/preview/'))result={preview:clip};
@@ -133,5 +141,21 @@ try{
  const harness=spawn(process.execPath,['tools/experience_hardware_browser.mjs'],{env:{...process.env,PARENTCAST_URL:'http://127.0.0.1:'+port,PARENTCAST_DEVICE_FILE:tokenFile,EXPERIENCE_BROWSER_OUT:path.join(out,'harness')},stdio:['ignore','pipe','pipe']});let harnessOutput='';harness.stdout.on('data',chunk=>harnessOutput+=chunk);harness.stderr.on('data',chunk=>harnessOutput+=chunk);const harnessCode=await new Promise(resolve=>harness.on('exit',resolve));
  assert.equal(harnessCode,1,harnessOutput);assert.match(harnessOutput,/HTTP 409 FRAME_UNAVAILABLE/,harnessOutput);assert.match(harnessOutput,/Own temporary changes safely removed after failure/,harnessOutput);assert(Date.now()-harnessStarted<20000,'Definitive frame rejection must not wait 45 seconds');assert.deepEqual(state.groups.map(g=>g.id),groupIdsBefore);
  rejectFrame=503;const uncertainStarted=Date.now();const uncertainHarness=spawn(process.execPath,['tools/experience_hardware_browser.mjs'],{env:{...process.env,PARENTCAST_URL:'http://127.0.0.1:'+port,PARENTCAST_DEVICE_FILE:tokenFile,EXPERIENCE_BROWSER_OUT:path.join(out,'harness-uncertain')},stdio:['ignore','pipe','pipe']});let uncertainOutput='';uncertainHarness.stdout.on('data',chunk=>uncertainOutput+=chunk);uncertainHarness.stderr.on('data',chunk=>uncertainOutput+=chunk);assert.equal(await new Promise(resolve=>uncertainHarness.on('exit',resolve)),1);assert.match(uncertainOutput,/HTTP 503 COVER_STORAGE_ERROR/);assert.match(uncertainOutput,/Automatic cleanup skipped/);assert(Date.now()-uncertainStarted<20000,'A server failure must be reported without the 45-second wait');assert.equal(state.groups.length,groupIdsBefore.length+1,'Uncertain server failure must not enable cleanup');state.groups=state.groups.filter(g=>groupIdsBefore.includes(g.id));state.programme.groups=state.groups;changed();rejectFrame=false;
- assert.equal(requests.filter(r=>r.path==='/api/playback'||r.path==='/api/queue/select').length,0,'Only the explicit WATCH_SAVE may start playback');assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320 mouse+touch+keyboard/cancel/stale editor; canonical ready and loose-only sorting; programme undo, copy, selected downloads, next/stop/bookmarks/child/cover; single metadata/quality/explicit watch/double-click/partial retry; shared import editor. Synthetic API only.');await send('Browser.close');
+ assert.equal(requests.filter(r=>r.path==='/api/playback'||r.path==='/api/queue/select').length,0,'Editing the library must not start playback');
+ items[3].ready=false;items[3].preparationStatus='STORAGE_UNAVAILABLE';changed();
+ await ev('refreshState()');await wait('state.queueVersion==='+state.queueVersion);
+ await ev('showFamilyPage("library");libraryGroupId=null;programmeViewKey=null;renderQueue()');
+ await click('[data-open-group="g2"]');
+ assert.equal(await ev('document.querySelector(\'[data-group-action="play"]\').disabled'),true);
+ assert.equal(await ev('document.querySelector(\'[data-group-action="play-online"]\').disabled'),false);
+ await click('[data-group-action="play-online"]');
+ await wait('state.programme.onlinePlaylist===true');
+ const playlistStart=requests.filter(r=>r.path==='/api/queue/select');
+ assert.equal(playlistStart.length,1);assert.equal(playlistStart[0].body.queueItemId,items[3].queueItemId);
+ assert.equal(playlistStart[0].body.groupId,'g2');assert.equal(playlistStart[0].body.onlinePlaylist,true);
+ await ev('showFamilyPage("remote");const repeatTestSelect=document.getElementById("repeatMode");repeatTestSelect.value="PLAYLIST";repeatTestSelect.dispatchEvent(new Event("change"))');
+ await wait('state.programme.repeatMode==="PLAYLIST"');
+ assert.match(await ev('document.getElementById("queueSummary").textContent'),/Онлайн.*Повтор плейлиста/);
+ await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
+ assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, playlist start online without storage, repeat selection and live UI separation, editor and existing programme controls. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}

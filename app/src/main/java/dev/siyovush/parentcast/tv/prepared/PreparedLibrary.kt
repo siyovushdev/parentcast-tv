@@ -90,6 +90,8 @@ internal class PreparedLibrary(
         queueReferences = queue.items.map { it.videoId }.toSet()
         val target = snapshot().targetGroupId?.let { id -> queue.groups.find { it.id == id } }
         if (snapshot().targetGroupId != null && target == null) { update { it.copy(targetGroupId = null) }; persistLater() }
+        // Watching a playlist online does not enroll its videos in the download plan.
+        if (queue.onlinePlaylistActive || (queue.onlineGroupId != null && queue.playNext?.inFlight == true)) return
         val selected = if(snapshot().explicitSelection) snapshot().plan else target?.videoIds ?: queue.remainingItems().map { it.videoId }
         val urgent = if(queue.intent == dev.siyovush.parentcast.tv.queue.PlaybackIntent.PLAY) {
             if(queue.activeGroup != null) queue.remainingItems().map { it.videoId } else listOfNotNull(queue.currentItem?.videoId)

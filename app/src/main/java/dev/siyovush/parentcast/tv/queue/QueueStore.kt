@@ -32,6 +32,8 @@ object QueueSnapshotCodec {
             .put("groups", JSONArray().apply { state.groups.forEach { g -> put(ProgrammeCodec.group(g)) } })
             .put("programme", ProgrammeCodec.encode(state))
             .put("activeGroupId", state.activeGroupId ?: JSONObject.NULL)
+            .put("onlineGroupId", state.onlineGroupId ?: JSONObject.NULL)
+            .put("repeatMode", state.repeatMode.name)
             .put("currentIndex", state.currentIndex)
             .put("positionMs", state.positionMs)
             .put("intent", state.intent.name)
@@ -71,6 +73,8 @@ object QueueSnapshotCodec {
             items = items,
             groups = root.optJSONArray("groups")?.let { a -> List(a.length()) { n -> ProgrammeCodec.readGroup(a.getJSONObject(n)) } }.orEmpty(),
             activeGroupId = root.optString("activeGroupId").takeUnless { it.isBlank() || it == "null" },
+            onlineGroupId = root.optString("onlineGroupId").takeUnless { it.isBlank() || it == "null" },
+            repeatMode = RepeatMode.entries.firstOrNull { it.name == root.optString("repeatMode") } ?: RepeatMode.OFF,
             currentIndex = root.getInt("currentIndex"),
             positionMs = root.getLong("positionMs"),
             intent = PlaybackIntent.valueOf(root.getString("intent")),

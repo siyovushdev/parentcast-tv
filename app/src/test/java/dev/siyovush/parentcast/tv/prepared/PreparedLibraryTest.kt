@@ -162,6 +162,8 @@ class PreparedLibraryTest {
         assertEquals(listOf(first,second,"video000003"),library.snapshot().plan)
         library.syncQueue(q.copy(intent=dev.siyovush.parentcast.tv.queue.PlaybackIntent.PAUSE))
         assertEquals(other.videoIds,library.snapshot().plan)
+        library.syncQueue(q.copy(onlineGroupId=group.id))
+        assertEquals(other.videoIds,library.snapshot().plan)
     }
 
     @Test fun choosingEarlierUnpreparedVideoPreemptsLaterTransferWithoutDeletingItsPartial() = runBlocking {

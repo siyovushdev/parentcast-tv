@@ -32,6 +32,9 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
     val coordinator = PlaybackCoordinator(onlinePlayback.source(streaming.source(PreparedYouTubeSource(prepared, YtDlpYouTubeSource(app, session)))),
         AtomicQueueStore(File(app.filesDir, "queue-state.json")), player, scope,
         onlinePlayback = onlinePlayback::enabled,
+        onlinePlaylistSource = object : dev.siyovush.parentcast.tv.youtube.YouTubeSource {
+            override suspend fun resolve(videoId: String) = onlinePlayback.resolvePlaylistVideo(videoId)
+        },
         autoResumeOnStartup = ParentModeSettings(app).autoResumeAfterBoot,
         authorizationGate = { prepared.snapshot().enabled || !session.isSupported || session.isEnabled },
         localSource = object : dev.siyovush.parentcast.tv.youtube.YouTubeSource { override suspend fun resolve(videoId: String) = prepared.localOrWait(videoId, own = true) ?: error("LOCAL_FILE_NOT_FOUND") })
@@ -109,8 +112,19 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
             PreparedApi(prepared, coordinator, dispatcher, ::mediaDuration,onlinePlayback::enabled), connectUrls = { network.urls() }, displayReady = { dispatcher.call { player.hasVisibleView() } }, localMedia = localMedia, mediaTitle = prepared::mediaTitle, mediaDuration = ::mediaDuration,
             storage = StorageApi(prepared, coordinator, dispatcher),
             programme = ProgrammeApi(coordinator,dispatcher,covers::exists), covers = covers, online = online,
-            streamingState = { current,storage -> JSONObject().put("entries",JSONArray().apply { streaming.states(storage).forEach { put(streamStatus(it)) } })
-                .put("current",if(current!=null && onlinePlayback.enabled(current))JSONObject().put("videoId",current).put("mode","ONLINE").put("height",onlinePlayback.height(current)).put("percent",JSONObject.NULL) else current?.let { streaming.state(it,storage) }?.let(::streamStatus) ?: JSONObject.NULL) },
+            streamingState = { snapshot, storage ->
+                val queue = snapshot.queueState
+                val current = queue.currentItem
+                val direct = current != null && !current.local &&
+                    (queue.onlinePlaylistActive || onlinePlayback.enabled(current.videoId))
+                JSONObject().put("entries", JSONArray().apply { streaming.states(storage).forEach { put(streamStatus(it)) } })
+                    .put("current", when {
+                        direct && current != null -> JSONObject().put("videoId", current.videoId)
+                            .put("mode", "ONLINE").put("height", onlinePlayback.height(current.videoId))
+                            .put("percent", JSONObject.NULL)
+                        else -> current?.let { streaming.state(it.videoId, storage) }?.let(::streamStatus) ?: JSONObject.NULL
+                    })
+            },
             thumbnail = { id, owner ->
                 val allowed = dispatcher.call { coordinator.currentSnapshot().queueState.items.any { it.videoId == id } } ||
                     prepared.localEntries().any { it.id == id } || playlists.containsVideo(owner, id) || online.containsVideo(owner,id)
@@ -119,10 +133,14 @@ internal class ParentCastRuntime(context: Context, private val changed: (Coordin
         controller = api
         coordinator.setListener { snapshot ->
             val q = snapshot.queueState
-            onlinePlayback.syncPlayback(q.currentItem?.videoId?.takeIf {q.intent!=PlaybackIntent.STOP})
-            prepared.setOnlinePriority(q.intent==PlaybackIntent.PLAY && q.currentItem?.videoId?.let(onlinePlayback::enabled)==true)
+            val current = q.currentItem
+            val direct = current != null && !current.local &&
+                (q.onlinePlaylistActive || onlinePlayback.enabled(current.videoId))
+            onlinePlayback.syncPlayback(current?.videoId?.takeIf { q.intent != PlaybackIntent.STOP },
+                q.onlinePlaylistActive && direct)
+            prepared.setOnlinePriority(q.intent == PlaybackIntent.PLAY && direct)
             prepared.syncQueue(q)
-            streaming.syncPlayback(q.currentItem?.videoId?.takeIf { q.intent==PlaybackIntent.PLAY })
+            streaming.syncPlayback(current?.videoId?.takeIf { !direct && q.intent == PlaybackIntent.PLAY })
             changed(snapshot)
             observers.toList().forEach { it(snapshot) }
         }
