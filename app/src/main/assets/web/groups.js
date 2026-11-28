@@ -18,6 +18,12 @@ function videoCanWatch(item) {
     if(item.canStream===true)return true;
     return videoReady(item) || (!state.prepared?.enabled && !item.local && !item.videoId.startsWith("vk:"));
 }
+function groupPlaysOnline(groupId) {
+    return !!groupId && state.activeGroupId === groupId && state.programme?.onlinePlaylist === true;
+}
+function canWatchInGroup(item, groupId) {
+    return (!item.local && groupPlaysOnline(groupId)) || videoCanWatch(item);
+}
 function unavailableWatchLabel(item) {
     if(item.online===true)return "Онлайн · без сохранения";
     const entry = (state.prepared?.entries || []).find(e => e.videoId === item.videoId);
@@ -40,8 +46,8 @@ function playlistRow(item, index, groupId) {
     const watch = document.createElement("button");watch.className = "secondary";
     watch.dataset.groupAction = "watch-video";watch.dataset.groupId = groupId || "";watch.dataset.itemId = item.queueItemId;
     const resume=typeof videoResumeMs==="function"?videoResumeMs(item):current&&!state.finished?state.positionMs:0;
-    watch.textContent = videoCanWatch(item) ? (resume>0 ? `Продолжить с ${resumeTime(resume)}` : "Смотреть") : unavailableWatchLabel(item);
-    watch.disabled = groupRequestBusy || !videoCanWatch(item);row.append(watch);
+    watch.textContent = canWatchInGroup(item, groupId) ? (resume>0 ? `Продолжить с ${resumeTime(resume)}` : "Смотреть") : unavailableWatchLabel(item);
+    watch.disabled = groupRequestBusy || !canWatchInGroup(item, groupId);row.append(watch);
     if(typeof enhanceVideoRow==="function")enhanceVideoRow(row,item,groupId);
     return row;
 }
@@ -67,12 +73,12 @@ function renderProgrammeGroups() {
     byId("editQueueOrder").hidden=!!selected&&selected.id!=="ungrouped" || (!selected&&(state.groups||[]).length>0);
     byId("clearPendingButton").hidden=(state.groups||[]).length>0;
     if(byId("libraryBack"))byId("libraryBack").hidden=!selected;
-    const key=JSON.stringify([libraryGroupId,query,readyOnly,state.groups,state.programme?.groups,state.programme?.videos?.map(v=>[v.videoId,v.favorite,v.status]),state.programme?.looseVideoIds,state.activeGroupId,state.currentIndex,state.prepared?.enabled,groupRequestBusy,
+    const key=JSON.stringify([libraryGroupId,query,readyOnly,state.groups,state.programme?.groups,state.programme?.videos?.map(v=>[v.videoId,v.favorite,v.status]),state.programme?.looseVideoIds,state.activeGroupId,state.programme?.onlinePlaylist,state.currentIndex,state.prepared?.enabled,groupRequestBusy,
         state.items.map(e=>[e.queueItemId,e.title,e.ready,e.preparationStatus,e.online,e.durationSeconds]),(state.prepared?.entries||[]).map(e=>[e.videoId,e.status])]);
     if(programmeViewKey===key) {
         byId("queue").querySelectorAll('button[data-group-action="watch-video"]').forEach(button=>{
             const item=state.items.find(e=>e.queueItemId===button.dataset.itemId);
-            if(item)button.textContent=!videoCanWatch(item)?unavailableWatchLabel(item):
+            if(item)button.textContent=!canWatchInGroup(item,button.dataset.groupId)?unavailableWatchLabel(item):
                 (state.items[state.currentIndex]?.queueItemId===item.queueItemId&&((state.activeGroupId||"")===(button.dataset.groupId||""))&&state.positionMs>0&&!state.finished?`Продолжить с ${resumeTime(state.positionMs)}`:"Смотреть");
         });if(typeof updateExperienceRows==="function")updateExperienceRows();return;
     }
@@ -101,14 +107,19 @@ function renderProgrammeGroups() {
     if(realGroup) {
         const controls=groupElement("div","library-detail-controls");
         const current=state.items[state.currentIndex],active=state.activeGroupId===selected.id&&members.some(e=>e.queueItemId===current?.queueItemId);
-        if(active&&!state.finished&&state.positionMs>0){const resume=groupButton("Продолжить с "+resumeTime(state.positionMs),"watch-video",selected.id);resume.dataset.itemId=current.queueItemId;resume.disabled ||= !videoCanWatch(current);controls.append(resume);}
-        const play=groupButton("Смотреть сначала","play",selected.id);play.disabled ||= !members[0]||!videoCanWatch(members[0]);controls.append(play,groupButton("Скачать плейлист","prepare",selected.id),groupButton("Изменить порядок","edit",selected.id));
+        if(active&&!state.finished&&state.positionMs>0){const resume=groupButton("Продолжить с "+resumeTime(state.positionMs),"watch-video",selected.id);resume.dataset.itemId=current.queueItemId;resume.disabled ||= !canWatchInGroup(current,selected.id);controls.append(resume);}
+        const play=groupButton("Смотреть сначала","play",selected.id);play.disabled ||= !members[0]||!videoCanWatch(members[0]);
+        const playOnline=groupButton("Смотреть плейлист онлайн","play-online",selected.id);
+        playOnline.disabled ||= !members.some(item=>!item.local) || (members[0]?.local && !videoReady(members[0]));
+        const queueOnline=groupButton("В очередь онлайн","queue-online",selected.id);
+        queueOnline.disabled ||= !members.some(item=>!item.local) || (members[0]?.local && !videoReady(members[0]));
+        controls.append(play,playOnline,queueOnline,groupButton("Скачать плейлист","prepare",selected.id),groupButton("Изменить порядок","edit",selected.id));
         const more=groupElement("details"),body=groupElement("div","more-actions");more.append(groupElement("summary","","Ещё"),body);
         const up=groupButton("↑ Выше в медиатеке","up",selected.id);up.disabled ||= index<=0;
         const down=groupButton("↓ Ниже в медиатеке","down",selected.id);down.disabled ||= index===(state.groups||[]).length-1;
         body.append(up,down,groupButton("Убрать плейлист из программы","remove",selected.id));controls.append(more);container.append(controls);
     }
-    container.append(groupElement("p","muted small","Это сохранённый порядок просмотра. Приоритет скачивания его не меняет. В конце выбранного плейлиста — остановка."));
+    container.append(groupElement("p","muted small","Ролики идут в сохранённом порядке. Повтор можно настроить в пульте."));
     members.forEach((item,n)=>{if(!query||selected.name.toLocaleLowerCase("ru").includes(query)||(item.title||"").toLocaleLowerCase("ru").includes(query))container.append(playlistRow(item,n,realGroup?selected.id:null));});
     if(typeof enhanceLibrary==="function")enhanceLibrary(selected,container);
 }
@@ -126,15 +137,18 @@ async function programmeAction(button) {
             if(!group)return;
             await perform("prepare-playlist-"+commandKey(),"/api/prepared",{action:"ENABLE",groupId:id,queueVersion:state.queueVersion,idempotencyKey:commandKey()});
             byId("queueOrderMessage").textContent=`Готовим плейлист «${group.name}». Текущий просмотр не остановлен.`;
-        } else if(action === "play" || action === "watch-video") {
-            const item=action === "play" ? state.items.find(e=>e.videoId === group?.videoIds[0]) : state.items.find(e=>e.queueItemId === button.dataset.itemId);
-            if(!item || !videoCanWatch(item))return;
+        } else if(action === "queue-online") {
+            if(group)await enqueueOnline({groupId:group.id});
+        } else if(action === "play" || action === "play-online" || action === "watch-video") {
+            const item=action === "watch-video" ? state.items.find(e=>e.queueItemId === button.dataset.itemId) : state.items.find(e=>e.videoId === group?.videoIds[0]);
+            const onlinePlaylist = action === "play-online" || (action === "watch-video" && groupPlaysOnline(id));
+            if(!item || (!(onlinePlaylist && !item.local) && !videoCanWatch(item)))return;
             if(action === "watch-video" && state.items[state.currentIndex]?.queueItemId===item.queueItemId &&
                 ((state.activeGroupId || "") === (id || "")) && state.positionMs>0 && !state.finished) {
                 await perform("resume-video-"+commandKey(),"/api/playback",{action:"PLAY",idempotencyKey:commandKey()});return;
             }
             const positionMs=action==="watch-video"&&typeof videoResumeMs==="function"?videoResumeMs(item):0;
-            await perform("watch-playlist-"+commandKey(),"/api/queue/select",{queueItemId:item.queueItemId,groupId:id || undefined,queueVersion:state.queueVersion,positionMs,play:true,idempotencyKey:commandKey()});
+            await perform("watch-playlist-"+commandKey(),"/api/queue/select",{queueItemId:item.queueItemId,groupId:id || undefined,queueVersion:state.queueVersion,positionMs,play:true,onlinePlaylist:onlinePlaylist || undefined,idempotencyKey:commandKey()});
         } else if(action === "up" || action === "down") {
             const ids=state.groups.map(g=>g.id),index=ids.indexOf(id),to=index+(action === "up"?-1:1);
             if(index<0 || to<0 || to>=ids.length)return;

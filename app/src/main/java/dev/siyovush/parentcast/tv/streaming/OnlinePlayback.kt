@@ -2,6 +2,8 @@ package dev.siyovush.parentcast.tv.streaming
 
 import androidx.media3.datasource.DataSource
 import dev.siyovush.parentcast.tv.media.*
+import dev.siyovush.parentcast.tv.playback.PlaybackErrorKind
+import dev.siyovush.parentcast.tv.playback.PlaybackFailure
 import dev.siyovush.parentcast.tv.youtube.*
 import kotlinx.coroutines.*
 import okhttp3.Call
@@ -26,6 +28,9 @@ internal class OnlinePlayback(private val journal:File,private val session:YouTu
     private val client=OnlineHttpSource.client()
     @Volatile private var healthy=true
     @Volatile private var current:String?=null
+    private val playlistLock = Any()
+    @Volatile private var playlistTrack: Choice? = null
+    private var playlistActive = false
     init { if(journal.isFile)try {
         val root=JSONObject(journal.readText());require(root.getInt("version")==1)
         val a=root.getJSONArray("videos");require(a.length()<=10_000)
@@ -34,7 +39,7 @@ internal class OnlinePlayback(private val journal:File,private val session:YouTu
             choices[id]=Choice(id,q,h) }
     }catch(_:Exception){healthy=false;choices.clear()} }
     fun enabled(id:String)=healthy && choices.containsKey(id)
-    fun height(id:String)=choices[id]?.height
+    fun height(id:String)=choices[id]?.height ?: playlistTrack?.takeIf { it.id == id }?.height
     suspend fun select(id:String,quality:String) = withContext(Dispatchers.IO) {
         require(OnlineMediaIds.isOnline(id) && quality.matches(Regex("[a-f0-9]{64}")))
         check(healthy){"ONLINE_SELECTION_ERROR"}
@@ -62,16 +67,47 @@ internal class OnlinePlayback(private val journal:File,private val session:YouTu
     fun source(fallback:YouTubeSource)=object:YouTubeSource {
         override suspend fun resolve(videoId:String):ResolvedVideo {
             val choice=choices[videoId]?.takeIf {healthy} ?: return fallback.resolve(videoId)
-            val v=video(choice)
-            fun marker(s:StreamSpec,audio:Boolean)=s.copy(url="parentcast-online://${if(audio)"audio" else "video"}",sharedCacheKey=null,
-                onlineKey="$videoId|${choice.quality}|${if(audio)1 else 0}")
-            return v.copy(video=marker(v.video,false),audio=v.audio?.let {marker(it,true)},selectionDescription="${choice.height}p · онлайн без сохранения · H.264/AAC")
+            return onlineVideo(choice, video(choice))
         }
+    }
+
+    suspend fun resolvePlaylistVideo(id: String): ResolvedVideo {
+        choices[id]?.let { return onlineVideo(it, video(it)) }
+        val cached = playlistTrack?.takeIf { it.id == id }
+        if (cached != null) return onlineVideo(cached, video(cached))
+
+        val qualities = preview(id, false).qualities
+        val selected = qualities.filter { it.height <= 720 }.maxByOrNull { it.height }
+            ?: qualities.minByOrNull { it.height }
+            ?: throw YouTubeSourceException(PlaybackFailure(PlaybackErrorKind.UNSUPPORTED))
+        currentCoroutineContext().ensureActive()
+        val choice = Choice(id, selected.id, selected.height)
+        synchronized(playlistLock) {
+            if (current != id || !playlistActive) throw CancellationException("Playlist selection changed")
+            playlistTrack = choice
+            resolved[choice] = selected.resolved
+        }
+        return onlineVideo(choice, selected.resolved)
+    }
+
+    private fun onlineVideo(choice: Choice, resolved: ResolvedVideo): ResolvedVideo {
+        fun marker(spec: StreamSpec, audio: Boolean): StreamSpec = spec.copy(
+            url = "parentcast-online://${if (audio) "audio" else "video"}",
+            sharedCacheKey = null,
+            onlineKey = "${choice.id}|${choice.quality}|${if (audio) 1 else 0}",
+        )
+        return resolved.copy(
+            video = marker(resolved.video, false),
+            audio = resolved.audio?.let { marker(it, true) },
+            selectionDescription = "${choice.height}p · онлайн без сохранения · H.264/AAC",
+        )
     }
     fun dataSourceFactory(spec:StreamSpec):DataSource.Factory? {
         val key=spec.onlineKey ?: return null
         val parts=key.split('|');require(parts.size==3)
-        val choice=choices[parts[0]]?.takeIf {it.quality==parts[1]} ?: error("ONLINE_SELECTION_CHANGED")
+        val choice = choices[parts[0]]?.takeIf { it.quality == parts[1] }
+            ?: playlistTrack?.takeIf { it.id == parts[0] && it.quality == parts[1] }
+            ?: error("ONLINE_SELECTION_CHANGED")
         val audio=parts[2]=="1"
         return DataSource.Factory {OnlineHttpSource(session,{refresh->
             val v=runBlocking {video(choice,refresh)};if(audio)checkNotNull(v.audio) else v.video
@@ -80,8 +116,20 @@ internal class OnlinePlayback(private val journal:File,private val session:YouTu
             if(current!=choice.id){calls.remove(call);call.cancel();throw java.io.IOException("TRANSFER_CANCELLED")}
         },unregister={calls.remove(it)})}
     }
-    fun syncPlayback(id:String?) {current=id;calls.entries.filter {it.value!=id}.forEach {it.key.cancel()}}
-    fun close(){current=null;calls.keys.forEach(Call::cancel);calls.clear();resolved.clear()}
+    fun syncPlayback(id: String?, onlinePlaylist: Boolean = false) {
+        synchronized(playlistLock) {
+            current = id
+            playlistActive = onlinePlaylist
+            playlistTrack?.let { track ->
+                if (!onlinePlaylist || track.id != id) {
+                    playlistTrack = null
+                    if (choices[track.id] != track) resolved.remove(track)
+                }
+            }
+        }
+        calls.entries.filter { it.value != id }.forEach { it.key.cancel() }
+    }
+    fun close(){syncPlayback(null);calls.clear();resolved.clear()}
     private fun persist(next:Map<String,Choice>) {
         check(healthy){"ONLINE_SELECTION_ERROR"}
         journal.parentFile?.mkdirs();val tmp=File(journal.path+".tmp")

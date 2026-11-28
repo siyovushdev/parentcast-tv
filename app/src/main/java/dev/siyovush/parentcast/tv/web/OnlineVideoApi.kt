@@ -52,7 +52,8 @@ internal class OnlineVideoApi(
             "/api/video/apply"->apply(owner,json,key,fingerprint)
             else->error(404,"NOT_FOUND")
         }
-    }catch(_:IllegalArgumentException){error(400,"BAD_REQUEST")}
+    }catch(conflict: ProgrammeConflict){error(409,conflict.code)}
+     catch(_:IllegalArgumentException){error(400,"BAD_REQUEST")}
      catch(_:org.json.JSONException){error(400,"BAD_REQUEST")}
      catch(_:Exception){error(503,"VIDEO_OPERATION_FAILED")}
 
@@ -93,18 +94,19 @@ internal class OnlineVideoApi(
         if(record==null){
             val p=synchronized(this){previews[json.getString("previewId")]?.takeIf {it.owner==owner && it.status=="COMPLETE" && now()-it.created<900_000}}
                 ?: return error(409,"PREVIEW_EXPIRED")
-            val action=json.getString("action");require(action in setOf("ADD","DOWNLOAD_LATER","WATCH_SAVE","WATCH_ONLINE"))
+            val action=json.getString("action");require(action in setOf("ADD","DOWNLOAD_LATER","WATCH_SAVE","WATCH_ONLINE","QUEUE_ONLINE"))
             val version=integer(json,"queueVersion");require(version>=0)
-            val quality=if(action=="ADD")"" else json.getString("qualityId")
-            if(action!="ADD")require(p.data!!.getJSONArray("qualities").let {a->(0 until a.length()).any {a.getJSONObject(it).getString("id")==quality}})
+            val selectQuality = action !in setOf("ADD", "QUEUE_ONLINE")
+            val quality=if(selectQuality)json.getString("qualityId") else ""
+            if(selectQuality)require(p.data!!.getJSONArray("qualities").let {a->(0 until a.length()).any {a.getJSONObject(it).getString("id")==quality}})
             if(action in setOf("WATCH_SAVE","WATCH_ONLINE") && !displayReady())return error(409,"OPEN_PLAYER_ON_TV")
             val groupId=json.optString("groupId").takeIf {it.isNotBlank() && it!="null"}
             val groupName=json.optString("groupName").takeIf {it.isNotBlank()}
             require(groupId==null || groupName==null)
             record=JSONObject().put("key",key).put("fingerprint",fingerprint).put("owner",owner).put("videoId",p.videoId)
                 .put("title",p.data!!.optString("title")).put("action",action).put("qualityId",quality).put("expectedVersion",version)
-                .put("storageId",if(action in setOf("ADD","WATCH_ONLINE"))"" else json.getString("storageId"))
-                .put("storageVersion",if(action in setOf("ADD","WATCH_ONLINE"))0 else integer(json,"storageVersion"))
+                .put("storageId",if(action in setOf("ADD","WATCH_ONLINE","QUEUE_ONLINE"))"" else json.getString("storageId"))
+                .put("storageVersion",if(action in setOf("ADD","WATCH_ONLINE","QUEUE_ONLINE"))0 else integer(json,"storageVersion"))
                 .put("groupId",groupId ?: JSONObject.NULL).put("groupName",groupName ?: JSONObject.NULL)
                 .put("created",now()).put("addedVersion",-1).put("done",false)
             saveRecord(record)
@@ -124,16 +126,22 @@ internal class OnlineVideoApi(
                 val target=targetId?.let {id->q.groups.find {it.id==id} ?: throw IllegalArgumentException("GROUP_NOT_FOUND")}
                 val group=target?.copy(videoIds=(target.videoIds+videoId).distinct()) ?: name?.let {QueueGroup.fixed(key,it,listOf(videoId),QueueGroupSource.CUSTOM)}
                 val added=coordinator.addBatch(listOf(videoId),command.getLong("expectedVersion"),addKey,fingerprint,group=group,
-                    titles=mapOf(videoId to cleanVideoTitle(command.getString("title"))))
+                    titles=mapOf(videoId to cleanVideoTitle(command.getString("title"))),
+                    queueOnline=if (action == "QUEUE_ONLINE") OnlineQueueEntry(videoId=videoId) else null)
                 Triple(added,coordinator.currentSnapshot().queueState.version,group?.id)
             }
             // A process died after queue commit but before the journal update. Never guess whether
             // the parent subsequently changed playback; present the saved video for explicit action.
-            if(response==null){command.put("done",true).put("stage","SAVED").put("error","SAVED_REVIEW_REQUIRED");saveRecord(command);return result(command,true)}
+            if(response==null){
+                command.put("done",true).put("stage",if (action == "QUEUE_ONLINE") "QUEUED_ONLINE" else "SAVED")
+                if (action != "QUEUE_ONLINE") command.put("error","SAVED_REVIEW_REQUIRED")
+                saveRecord(command);return result(command,true)
+            }
             if(response.first !in setOf(BatchAddResult.APPLIED,BatchAddResult.REPLAY))return batchError(response.first)
             command.put("addedVersion",response.second).put("groupId",response.third ?: JSONObject.NULL).put("stage","SAVED");saveRecord(command)
         }
-        if(action!="ADD")try {
+        if(action=="QUEUE_ONLINE")command.put("stage","QUEUED_ONLINE")
+        if(action !in setOf("ADD", "QUEUE_ONLINE"))try {
             runBlocking(Dispatchers.IO){
                 if(action=="WATCH_ONLINE")startOnline(videoId,command.getString("qualityId"))
                 else startSaving(videoId,command.getString("qualityId"),command.getString("storageId"),command.getLong("storageVersion"),action=="WATCH_SAVE")

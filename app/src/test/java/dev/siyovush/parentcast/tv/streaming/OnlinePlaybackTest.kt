@@ -16,6 +16,25 @@ class OnlinePlaybackTest {
     private fun metadata()=VideoPreview(id,"Selected video",100,listOf(VideoQuality(quality,720,8,
         ResolvedVideo(id,"Selected video",100,StreamSpec("https://a.okcdn.ru/media?sig=fixture-only","video/mp4",emptyMap(),8,"stable",MediaProvider.VK),null,"fixture"))))
     private val forbidden=object:YouTubeSource {override suspend fun resolve(videoId:String):ResolvedVideo=error("Must bypass storage/fallback")}
+    @Test fun playlistAutoQualityUsesTheOnlineDataSourceWithoutSavingAnIndividualChoice() = runBlocking {
+        val journal = File(temporary.newFolder(), "online.json")
+        var requests = 0
+        val playback = OnlinePlayback(journal, DisabledYouTubeSession) { _, _ ->
+            requests++
+            val preview = metadata()
+            preview.copy(qualities = preview.qualities + preview.qualities.single().copy(id = "b".repeat(64), height = 1080))
+        }
+        playback.syncPlayback(id, onlinePlaylist = true)
+        val video = playback.resolvePlaylistVideo(id)
+        assertNotNull(playback.dataSourceFactory(video.video))
+        assertEquals(720, playback.height(id))
+        assertEquals(video, playback.resolvePlaylistVideo(id))
+        assertEquals(1, requests)
+        assertFalse(journal.exists())
+        assertFalse(playback.enabled(id))
+        playback.syncPlayback(null)
+        assertNull(playback.height(id))
+    }
     @Test fun onlineBypassesUnavailableStorageAndPersistsOnlyChoiceForResume()=runBlocking {
         val root=temporary.newFolder();val journal=File(root,"online.json");var requests=0
         val source=OnlinePlayback(journal,DisabledYouTubeSession){_,_->requests++;metadata()}

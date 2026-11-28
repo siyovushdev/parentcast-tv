@@ -128,7 +128,13 @@ internal class PlaylistApi(
         val version = json.get("queueVersion")
         require(version is Int || version is Long)
         require((version as Number).toLong() >= 0)
-        return batchResponse(dispatcher.call { coordinator.addBatch(ids, version.toLong(), commandKey, fingerprint, group=group,titles=titles) }, commandKey)
+        val queueOnline = if (json.has("queueOnline")) {
+            require(json.get("queueOnline") is Boolean)
+            OnlineQueueEntry(groupId = group.id).takeIf { json.getBoolean("queueOnline") }
+        } else null
+        return batchResponse(dispatcher.call {
+            coordinator.addBatch(ids, version.toLong(), commandKey, fingerprint, group=group, titles=titles, queueOnline=queueOnline)
+        }, commandKey)
     }
 
     private fun batchResponse(result: BatchAddResult, key: String): ApiResponse =
@@ -174,6 +180,8 @@ internal class PlaylistApi(
         failure(error.code, error.error)
     } catch (_: CollectionLimitException) {
         failure(409, "COLLECTION_STORAGE_LIMIT")
+    } catch (error: ProgrammeConflict) {
+        failure(409, error.code)
     } catch (_: IOException) {
         failure(503, "COLLECTION_STORAGE_ERROR")
     } catch (_: IllegalStateException) {

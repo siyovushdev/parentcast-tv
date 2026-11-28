@@ -16,6 +16,7 @@ function experienceError(error){
         UNDO_CURRENT_VIDEO_IN_USE:"Отмена затронет текущий ролик. Сначала остановите просмотр.",
         UNDO_UNAVAILABLE:"Эту правку уже нельзя отменить. Проверьте программу.",
         PLAY_NEXT_IN_PROGRESS:"Дождитесь окончания ролика, поставленного следующим, затем выберите новый.",
+        ONLINE_QUEUE_FULL:"В очереди онлайн уже 100 позиций. Уберите одну, чтобы добавить новую.",
         QUEUE_VERSION_CONFLICT:"Программа изменилась в другом окне. Проверьте свежий список и повторите выбор.",
         VERSION_CONFLICT:"Программа изменилась в другом окне. Проверьте свежий список и повторите выбор.",
         STORAGE_UNAVAILABLE:"Носитель отключён. Подключите его и повторите.",
@@ -72,7 +73,17 @@ function openImportOrder(){
     if(!indices.length){byId("playlistMessage").textContent="Сначала отметьте видео для программы.";return;}
     openOrderEditor({kind:"import",title:"Порядок выбранных видео",ids:indices,previewId:preview.previewId});
 }
+function openOnlineQueueOrder(){
+    const pending=programmeData()?.onlineQueue || [];
+    if(pending.length<2 || experienceBusy)return;
+    const entries=new Map(pending.map(entry=>[entry.groupId || entry.videoId,entry]));
+    openOrderEditor({kind:"online",title:"Порядок онлайн-очереди",ids:[...entries.keys()],entries,version:state.queueVersion});
+}
 function orderItem(id,editor=programmeEditor){
+    if(editor.kind==="online"){
+        const {title,group}=onlineQueueRow(editor.entries.get(id),programmeData());
+        return {title,meta:group?"Плейлист":"Видео"};
+    }
     if(editor.kind==="groups"){const group=programmeData()?.groups.find(g=>g.id===id);return {title:group?.name||id,videoId:group?.coverVideoId||group?.videoIds[0],meta:`${group?.videoIds.length||0} видео`};}
     const item=editor.kind==="import"?preview?.entries.find(e=>e.index===id):programmeItem(id);
     return {title:item?.title||"Название ещё не получено",videoId:item?.videoId,meta:formatDuration(item?.durationSeconds),ready:item?videoReady(item):false};
@@ -82,9 +93,13 @@ function openOrderEditor(spec){
     const ui=experienceDialog(spec.title);ui.dialog.classList.add("order-dialog");
     const editor=programmeEditor={...spec,ids:spec.ids.slice(),original:spec.ids.slice(),undo:[],ui,rows:new Map(),drag:null,busy:false};
     const tip=exNode("p","muted small","Перетаскивайте за ⠿. На клавиатуре: ↑ ↓, Home и End. Порядок просмотра изменится только после сохранения.");
-    const toolbar=exNode("div","editor-toolbar"),sort=exNode("select");sort.id="experienceOrderSort";sort.setAttribute("aria-label","Сортировка списка");
-    for(const [value,name] of [["source","Исходный порядок"],["episode","По номеру серии"],["title","По названию А–Я"],["reverse","Обратный порядок"],...(spec.kind==="import"||spec.kind==="groups"?[]:[["ready","Сначала скачанные"]])]){const option=exNode("option","",name);option.value=value;sort.append(option);}
-    toolbar.append(sort,exButton("Применить сортировку",()=>sortExperienceOrder(sort.value)),exButton("Отменить перестановку",()=>undoEditor()));toolbar.lastChild.id="experienceOrderUndo";
+    const toolbar=exNode("div","editor-toolbar");
+    if(spec.kind!=="online"){
+        const sort=exNode("select");sort.id="experienceOrderSort";sort.setAttribute("aria-label","Сортировка списка");
+        for(const [value,name] of [["source","Исходный порядок"],["episode","По номеру серии"],["title","По названию А–Я"],["reverse","Обратный порядок"],...(spec.kind==="import"||spec.kind==="groups"?[]:[["ready","Сначала скачанные"]])]){const option=exNode("option","",name);option.value=value;sort.append(option);}
+        toolbar.append(sort,exButton("Применить сортировку",()=>sortExperienceOrder(sort.value)));
+    }
+    const undo=exButton("Отменить перестановку",()=>undoEditor());undo.id="experienceOrderUndo";toolbar.append(undo);
     const list=exNode("div","order-list");list.id="experienceOrderList";list.setAttribute("aria-label","Предпросмотр порядка");
     const next=exNode("p","notice small");next.id="experienceOrderNext";ui.body.append(tip,toolbar,next,list);
     const save=exButton(spec.kind==="import"?"Применить к предпросмотру":"Сохранить порядок",saveExperienceOrder,"");save.id="experienceOrderSave";
@@ -115,8 +130,12 @@ function paintEditor(){
     if(e.drag&&!e.drag.handle.hasPointerCapture(e.drag.pointerId))e.drag.handle.setPointerCapture(e.drag.pointerId);
     const stale=editorStale();e.ui.message.textContent=stale?"Программа изменилась. Ваш черновик сохранён на экране; закройте редактор и откройте свежий список.":`${e.ids.length} элементов · изменения ещё не сохранены`;
     byId("experienceOrderSave").disabled=stale||e.busy;byId("experienceOrderUndo").disabled=!e.undo.length||stale||e.busy;
-    const currentId=state.items[state.currentIndex]?.videoId,index=e.ids.indexOf(currentId);const nextId=index>=0?e.ids[index+1]:e.ids[0];
-    byId("experienceOrderNext").textContent=(index>=0?"После текущего: ":"Первым будет: ")+(nextId!==undefined?orderItem(nextId).title:"остановка в конце плейлиста");
+    if(e.kind==="online"){
+        byId("experienceOrderNext").textContent="Первым в очереди будет «"+orderItem(e.ids[0]).title+"»";
+    }else{
+        const currentId=state.items[state.currentIndex]?.videoId,index=e.ids.indexOf(currentId);const nextId=index>=0?e.ids[index+1]:e.ids[0];
+        byId("experienceOrderNext").textContent=(index>=0?"После текущего: ":"Первым будет: ")+(nextId!==undefined?orderItem(nextId).title:"остановка в конце плейлиста");
+    }
 }
 function startOrderPointer(event,id,handle){const e=programmeEditor;if(!e||editorStale()||e.busy||event.button!==0)return;event.preventDefault();e.drag={id,pointerId:event.pointerId,handle,original:e.ids.slice(),y:event.clientY,raf:null};handle.setPointerCapture(event.pointerId);e.rows.get(id).classList.add("dragging");const scroll=()=>{if(!programmeEditor?.drag)return;const body=e.ui.body,rect=body.getBoundingClientRect(),y=e.drag.y;const speed=y<rect.top+65?-12:y>rect.bottom-65?12:0;if(speed){body.scrollTop+=speed;reorderAtPoint(y);}e.drag.raf=requestAnimationFrame(scroll);};e.drag.raf=requestAnimationFrame(scroll);}
 function reorderAtPoint(y){const e=programmeEditor;if(!e?.drag)return;const candidates=[...e.rows.entries()].filter(([id])=>id!==e.drag.id);let best=null,distance=Infinity;for(const [id,row] of candidates){const rect=row.getBoundingClientRect(),d=Math.abs(y-(rect.top+rect.height/2));if(d<distance){distance=d;best=id;}}if(best!==null){const rect=e.rows.get(best).getBoundingClientRect();if(y>=rect.top&&y<=rect.bottom)moveEditor(e.drag.id,e.ids.indexOf(best),false);}}
@@ -128,6 +147,7 @@ async function saveExperienceOrder(){
     const e=programmeEditor;if(!e||editorStale()||e.busy)return;e.busy=true;paintEditor();
     try{if(e.kind==="import"){const chosen=new Set(e.ids);previewOrder=e.ids.concat(previewOrder.filter(id=>!chosen.has(id)));byId("playlistOrderMode").value="manual";renderPreview();syncImportFlow();}
         else if(e.kind==="loose")await programmeCommand("REORDER_LOOSE",{videoIds:e.ids},e.version);
+        else if(e.kind==="online")await programmeCommand("REORDER_ONLINE",{entries:e.ids.map(id=>e.entries.get(id))},e.version);
         else await perform("programme-order-"+commandKey(),"/api/queue/group-order",{...(e.kind==="groups"?{groupIds:e.ids}:{groupId:e.groupId,videoIds:e.ids}),queueVersion:e.version,idempotencyKey:commandKey()});
         e.ui.dialog.close();exMessage("Порядок сохранён. Текущий просмотр продолжается.");programmeViewKey=null;renderQueue();
     }catch(error){e.ui.message.textContent=experienceError(error);}finally{e.busy=false;if(programmeEditor===e){byId("experienceOrderSave").disabled=editorStale();}}
@@ -152,6 +172,7 @@ function enhanceVideoRow(row,item,groupId){
     box.addEventListener("change",()=>{if(!selectedProgrammeVideos.size)selectionVersion=state.queueVersion;box.checked?selectedProgrammeVideos.add(item.videoId):selectedProgrammeVideos.delete(item.videoId);updateSelectionToolbar();});
     const progress=exNode("div","watch-progress"),fill=exNode("span");progress.append(fill);const caption=exNode("small","muted watch-progress-label");row.children[1].append(progress,caption);
     const menu=exNode("details","row-menu video-menu"),body=exNode("div","row-menu-body");menu.append(exNode("summary","","•••"),body);
+    if(!item.local)body.append(exButton("В очередь онлайн",()=>enqueueOnline({videoId:item.videoId})));
     body.append(exButton("Показать следующим",()=>programmeCommand("PLAY_NEXT",{videoId:item.videoId})),exButton("Избранное ★",()=>programmeCommand("FAVORITE_VIDEO",{videoId:item.videoId,value:!programmeVideo(item.videoId)?.favorite})),exButton("Закладки",()=>bookmarkDialog(item.videoId)),exButton("Выбрать это видео",()=>{selectedProgrammeVideos.add(item.videoId);selectionVersion=state.queueVersion;selectionMode=true;row.closest("#queue").querySelectorAll(".programme-select").forEach(n=>n.hidden=false);byId("programmeSelectionActions").hidden=false;updateSelectionToolbar();}));row.append(menu);
     if(!programmeData()){select.remove();menu.remove();}updateVideoProgress(row,item);
 }
@@ -186,11 +207,47 @@ async function saveChildSettings(){if(childSettingsVersion!==state.queueVersion)
 
 function renderProgrammeHistory(){const box=byId("programmeHistory"),ids=programmeData()?.history||[];box.hidden=!ids.length;const list=box.lastChild,key=JSON.stringify(ids.map(id=>{const p=programmeVideo(id);return [id,p?.status,p?.positionMs,p?.lastPlayedAtMs];}));if(list.dataset.key===key)return;list.dataset.key=key;list.replaceChildren();for(const id of ids.slice(0,12)){const item=programmeItem(id),p=programmeVideo(id);if(!item)continue;const row=exNode("div","history-row");row.append(exNode("strong","",item.title||"Видео"),exNode("small","muted",p?.status==="WATCHED"?"Просмотрено":"На паузе · "+resumeTime(p?.positionMs||0)));const button=exButton("Открыть в медиатеке",()=>{libraryGroupId=(programmeData().groups.find(g=>g.videoIds.includes(id))?.id)||"ungrouped";programmeViewKey=null;renderQueue();byId("queue").scrollIntoView({block:"start"});});row.append(button);list.append(row);}}
 
+async function enqueueOnline(entry) {
+    await programmeCommand("QUEUE_ONLINE", entry);
+    exMessage("Добавлено в очередь онлайн.");
+}
+
+function onlineQueueRow(entry,programme) {
+    const group=programme?.groups.find(g=>g.id===entry.groupId);
+    return {entry,title:group?.name || programmeItem(entry.videoId)?.title || (entry.groupId?"Плейлист":"Видео"),group:!!entry.groupId};
+}
+
+function renderOnlineQueue(programme) {
+    const box=byId("onlineQueue"), list=byId("onlineQueueItems");
+    if (!box || !list) return;
+    const queued=programme?.onlineQueue || [];
+    box.hidden=!queued.length;
+    const edit=byId("editOnlineQueueOrder");
+    edit.hidden=queued.length<2;edit.disabled=experienceBusy;
+    const rows=queued.map(entry=>onlineQueueRow(entry,programme));
+    const key=JSON.stringify([rows, experienceBusy]);
+    if(list.dataset.key===key)return;
+    list.dataset.key=key;
+    list.replaceChildren();
+    for(const {entry,title,group} of rows){
+        const row=exNode("li","history-row");
+        const remove=exButton("Убрать",()=>programmeCommand("REMOVE_ONLINE",entry));
+        remove.setAttribute("aria-label","Убрать из очереди онлайн: "+title);remove.disabled=experienceBusy;
+        row.append(exNode("span","",(group?"Плейлист · ":"")+title),remove);
+        list.append(row);
+    }
+}
+
 function renderExperience(){
     if(!state||!byId("experienceMessage"))return;const p=programmeData();byId("programmeUndo").hidden=!p?.undo?.available;byId("programmeUndo").disabled=experienceBusy;byId("programmeUndo").textContent=p?.undo?.available?"Отменить: "+(p.undo.label||"последнюю правку"):"Отменить правку";
+    renderOnlineQueue(p);
     const current=state.items[state.currentIndex],group=(state.groups||[]).find(g=>g.id===state.activeGroupId),ids=group?.videoIds||p?.looseVideoIds||[];const ready=ids.map(programmeItem).filter(Boolean).filter(videoReady),known=ready.filter(e=>Number.isFinite(e.durationSeconds));byId("offlineProgrammeDuration").textContent=`Готово офлайн: ${ready.length} видео · ${formatDuration(known.reduce((sum,e)=>sum+e.durationSeconds,0))}${known.length<ready.length?" + длительность уточняется":""}`;
     const buffered=Number(state.bufferedPositionMs),duration=Number(state.durationMs);byId("bufferedProgress").max=Math.max(1,duration||1);byId("bufferedProgress").value=Number.isFinite(buffered)?Math.min(duration||buffered,buffered):0;byId("bufferedLabel").textContent=Number.isFinite(buffered)&&duration>0?"В буфере до "+resumeTime(buffered):"";
     byId("stopAfterCurrent").checked=!!p?.stopAfterCurrent;byId("stopAfterCurrent").disabled=experienceBusy||!p;byId("currentBookmarks").disabled=!current||!p;
+    const repeat = byId("repeatMode");
+    repeat.value = p?.repeatMode || "OFF";
+    repeat.disabled = experienceBusy || !p || !current;
+    repeat.querySelector('[value="PLAYLIST"]').disabled = !group && repeat.value !== "PLAYLIST";
     const planned=p?.playNextVideoId?programmeItem(p.playNextVideoId):null;
     const authoritativeNext=!!p&&Object.prototype.hasOwnProperty.call(p,"nextVideoId");
     const next=authoritativeNext?nextProgrammeItem():planned;
@@ -210,7 +267,21 @@ function initializeExperience(){
     const duration=exNode("p","muted small");duration.id="offlineProgrammeDuration";byId("playbackTimeline").before(duration);const streamText=exNode("p","notice small");streamText.id="streamingProgressText";byId("playbackTimeline").before(streamText);
     const buffered=exNode("progress","buffered-progress");buffered.id="bufferedProgress";buffered.setAttribute("aria-label","Подготовлено в буфере до позиции");const bufferLabel=exNode("small","muted");bufferLabel.id="bufferedLabel";byId("playheadSlider").before(buffered);byId("playheadSlider").after(bufferLabel);
     const controls=exNode("div","controls playback-extras"),stopLabel=exNode("label","checkbox-label"),stop=exNode("input");stop.id="stopAfterCurrent";stop.type="checkbox";stop.addEventListener("change",()=>run(()=>programmeCommand("STOP_AFTER_CURRENT",{value:stop.checked})));stopLabel.append(stop,document.createTextNode("Остановиться после этого ролика"));const bookmarks=exButton("Закладки",()=>bookmarkDialog(state.items[state.currentIndex]?.videoId));bookmarks.id="currentBookmarks";controls.append(stopLabel,bookmarks);byId("playbackTimeline").after(controls);
+    const repeat = exNode("select");
+    repeat.id = "repeatMode";
+    for (const [value, label] of [["OFF", "Выключен"], ["ONE", "Один ролик"], ["PLAYLIST", "Плейлист"]]) {
+        const option = exNode("option", "", label);
+        option.value = value;
+        repeat.append(option);
+    }
+    repeat.addEventListener("change", () => run(() => programmeCommand("SET_REPEAT", {mode: repeat.value})));
+    addLabel(controls, "Повтор", repeat);
     const clearNext=exButton("Вернуть следующий по порядку",()=>programmeCommand("PLAY_NEXT",{videoId:null}));clearNext.id="clearPlayNext";clearNext.hidden=true;byId("nextVideoMeta").after(clearNext);
+    const onlineQueue=exNode("details","card");onlineQueue.id="onlineQueue";onlineQueue.hidden=true;onlineQueue.open=true;
+    const onlineItems=exNode("ol");onlineItems.id="onlineQueueItems";
+    const editOnlineQueue=exButton("Изменить порядок",openOnlineQueueOrder);editOnlineQueue.id="editOnlineQueueOrder";editOnlineQueue.hidden=true;
+    onlineQueue.append(exNode("summary","","Очередь онлайн"),editOnlineQueue,onlineItems);
+    byId("nextVideoMeta").closest(".card").after(onlineQueue);
     const child=exNode("details","card");child.append(exNode("summary","","Детский экран на телевизоре"));const childBody=exNode("div","detail-body"),enabled=exNode("input");enabled.id="childScreenEnabled";enabled.type="checkbox";const enabledLabel=exNode("label","checkbox-label");enabledLabel.append(enabled,document.createTextNode("Показывать детям разрешённые плейлисты"));const list=exNode("div");list.id="childAllowedGroups";const note=exNode("p","small muted");note.id="childSettingsMessage";childBody.append(enabledLabel,list,note);const actions=exNode("div","controls");actions.append(exButton("Сохранить",saveChildSettings,""),exButton("Отменить",()=>{childSettingsDirty=false;childSettingsKey=null;renderChildSettings();}));childBody.append(actions);child.append(childBody);document.querySelector('[data-page-panel="settings"]').prepend(child);child.addEventListener("change",()=>{if(!childSettingsDirty)childSettingsVersion=state.queueVersion;childSettingsDirty=true;renderChildSettings();});
     const manual=exButton("Открыть редактор порядка",openImportOrder);manual.id="importOrderEditor";byId("playlistOrderHint").after(manual);
     const history=exNode("details","card");history.id="programmeHistory";history.append(exNode("summary","","Недавно смотрели"),exNode("div","history-list"));document.querySelector('[data-page-panel="library"]').append(history);
@@ -243,13 +314,13 @@ async function applySingleVideo(action,retry=false){
     if(!retry&&videoPreviewVersion!==state.queueVersion){byId("singlePreviewMessage").textContent="Программа изменилась. Проверьте назначение и нажмите действие ещё раз.";videoPreviewVersion=state.queueVersion;return;}
     const current=state.items[state.currentIndex];if(!retry&&["WATCH_SAVE","WATCH_ONLINE"].includes(action)&&current&&state.intent!=="STOP"&&!confirm(`Начать «${videoPreview.title}» сейчас? Текущий ролик «${current.title||"Видео"}» будет заменён; его позиция сохранится.`))return;
     videoPreviewBusy=true;document.querySelectorAll(".single-actions button").forEach(b=>b.disabled=true);
-    try{let payload;if(retry)payload=singleApplyReceipt;else{const target=byId("singlePreviewGroup").value,newName=byId("singleNewGroupName").value.trim();if(target==="__new"&&!newName)throw Error("Введите название нового плейлиста");const storage=["ADD","WATCH_ONLINE"].includes(action)?{}:await useStorage(byId("singlePreviewStorage").value);payload={previewId:videoPreview.previewId,action,queueVersion:videoPreviewVersion,...storage,idempotencyKey:commandKey(),...(action!=="ADD"?{qualityId:byId("singlePreviewQuality").value}:{}),...(target==="__new"?{groupName:newName}:target?{groupId:target}:{})};singleApplyReceipt=payload;}
+    try{let payload;if(retry)payload=singleApplyReceipt;else{const target=byId("singlePreviewGroup").value,newName=byId("singleNewGroupName").value.trim();if(target==="__new"&&!newName)throw Error("Введите название нового плейлиста");const storage=["ADD","WATCH_ONLINE","QUEUE_ONLINE"].includes(action)?{}:await useStorage(byId("singlePreviewStorage").value);payload={previewId:videoPreview.previewId,action,queueVersion:videoPreviewVersion,...storage,idempotencyKey:commandKey(),...(!["ADD","QUEUE_ONLINE"].includes(action)?{qualityId:byId("singlePreviewQuality").value}:{}),...(target==="__new"?{groupName:newName}:target?{groupId:target}:{})};singleApplyReceipt=payload;}
         const result=await perform("single-experience-"+payload.idempotencyKey,"/api/video/apply",payload);const failedPreparation=result.stage==="SAVED"&&payload.action!=="ADD";
-        byId("singlePreviewMessage").textContent=failedPreparation?"Видео добавлено в программу, но выбранное действие не завершилось. "+experienceError(Error(result.error||"Проверьте сеть и хранилище")):result.stage==="PLAYING"?payload.action==="WATCH_ONLINE"?"Онлайн-просмотр запущен. Видео не сохраняется на карту.":"Просмотр запущен. Видео сохраняется во время просмотра.":result.stage==="PREPARING"?"Видео в программе и поставлено на загрузку. Просмотр не запущен.":"Видео добавлено в программу. Просмотр не запущен.";byId("singleApplyRetry").hidden=!failedPreparation;
-        if(!failedPreparation){exMessage(byId("singlePreviewMessage").textContent);showFamilyPage(result.stage==="PLAYING"?"remote":result.stage==="PREPARING"?"downloads":"library");importSingleLink="";importStep=1;}
+        byId("singlePreviewMessage").textContent=failedPreparation?"Видео добавлено в программу, но выбранное действие не завершилось. "+experienceError(Error(result.error||"Проверьте сеть и хранилище")):result.stage==="PLAYING"?payload.action==="WATCH_ONLINE"?"Онлайн-просмотр запущен. Видео не сохраняется на карту.":"Просмотр запущен. Видео сохраняется во время просмотра.":result.stage==="QUEUED_ONLINE"?"Видео в очереди онлайн. Текущий просмотр продолжается.":result.stage==="PREPARING"?"Видео в программе и поставлено на загрузку. Просмотр не запущен.":"Видео добавлено в программу. Просмотр не запущен.";byId("singleApplyRetry").hidden=!failedPreparation;
+        if(!failedPreparation){exMessage(byId("singlePreviewMessage").textContent);showFamilyPage(["PLAYING","QUEUED_ONLINE"].includes(result.stage)?"remote":result.stage==="PREPARING"?"downloads":"library");importSingleLink="";importStep=1;}
     }catch(error){byId("singlePreviewMessage").textContent=experienceError(error);}finally{videoPreviewBusy=false;document.querySelectorAll(".single-actions button").forEach(b=>b.disabled=false);}
 }
 function initializeVideoExperience(){
-    const container=byId("singleVideoConfirm");container.replaceChildren(familyTemplate('<h2>Видео перед добавлением</h2><p id="singleVideoLink" class="muted small"></p><p id="singlePreviewMessage" class="message" role="status"></p><button id="singlePreviewRetry" type="button" class="secondary" hidden>Повторить предпросмотр</button><div id="singlePreviewBody" hidden><div class="video-preview-card"><div id="singlePreviewCover"></div><div><h3 id="singlePreviewTitle"></h3><p id="singlePreviewDuration" class="muted"></p></div></div><p id="singleSavedFileHint" class="notice small" hidden></p><div class="quality-row"><label>Качество<select id="singlePreviewQuality"></select></label><label>Хранилище<select id="singlePreviewStorage"></select></label></div><label>Добавить в<select id="singlePreviewGroup"></select></label><label id="singleNewGroupLabel" hidden>Название нового плейлиста<input id="singleNewGroupName" maxlength="120"></label><p class="muted small">Для быстрого старта выбрано умеренное качество; его можно изменить выше. Онлайн не требует карты. Хранилище выбирается только для сохранения.</p><div class="single-actions"><button id="singleWatchOnline" type="button">Смотреть онлайн<small>Начать без сохранения на карту</small></button><button id="singleWatchSave" type="button" class="secondary">Смотреть и сохранять<small>Начать сейчас; текущий ролик будет заменён</small></button><button id="singleDownloadLater" type="button" class="secondary">Скачать для просмотра позже<small>Подготовить целиком без запуска</small></button><button id="singleAddOnly" type="button" class="secondary">Добавить в программу<small>Сохранить выбор без загрузки</small></button></div></div><button id="singleApplyRetry" type="button" hidden>Повторить выбранное действие</button><button id="singleVideoBack" type="button" class="secondary">Назад / отменить</button>'));
-    byId("singleWatchOnline").addEventListener("click",()=>run(()=>applySingleVideo("WATCH_ONLINE")));byId("singleWatchSave").addEventListener("click",()=>run(()=>applySingleVideo("WATCH_SAVE")));byId("singleDownloadLater").addEventListener("click",()=>run(()=>applySingleVideo("DOWNLOAD_LATER")));byId("singleAddOnly").addEventListener("click",()=>run(()=>applySingleVideo("ADD")));byId("singleApplyRetry").addEventListener("click",()=>run(()=>applySingleVideo(singleApplyReceipt?.action,true)));byId("singleVideoBack").addEventListener("click",()=>run(async()=>{await cancelVideoPreview();importSingleLink="";importStep=1;syncImportFlow();}));byId("singlePreviewRetry").addEventListener("click",()=>run(()=>beginVideoPreview(importSingleLink)));byId("singlePreviewGroup").addEventListener("change",()=>byId("singleNewGroupLabel").hidden=byId("singlePreviewGroup").value!=="__new");
+    const container=byId("singleVideoConfirm");container.replaceChildren(familyTemplate('<h2>Видео перед добавлением</h2><p id="singleVideoLink" class="muted small"></p><p id="singlePreviewMessage" class="message" role="status"></p><button id="singlePreviewRetry" type="button" class="secondary" hidden>Повторить предпросмотр</button><div id="singlePreviewBody" hidden><div class="video-preview-card"><div id="singlePreviewCover"></div><div><h3 id="singlePreviewTitle"></h3><p id="singlePreviewDuration" class="muted"></p></div></div><p id="singleSavedFileHint" class="notice small" hidden></p><div class="quality-row"><label>Качество<select id="singlePreviewQuality"></select></label><label>Хранилище<select id="singlePreviewStorage"></select></label></div><label>Добавить в<select id="singlePreviewGroup"></select></label><label id="singleNewGroupLabel" hidden>Название нового плейлиста<input id="singleNewGroupName" maxlength="120"></label><p class="muted small">Для быстрого старта выбрано умеренное качество; его можно изменить выше. Онлайн не требует карты. Хранилище выбирается только для сохранения.</p><div class="single-actions"><button id="singleWatchOnline" type="button">Смотреть онлайн<small>Начать без сохранения на карту</small></button><button id="singleQueueOnline" type="button" class="secondary">В очередь онлайн<small>После текущего просмотра · качество автоматически</small></button><button id="singleWatchSave" type="button" class="secondary">Смотреть и сохранять<small>Начать сейчас; текущий ролик будет заменён</small></button><button id="singleDownloadLater" type="button" class="secondary">Скачать для просмотра позже<small>Подготовить целиком без запуска</small></button><button id="singleAddOnly" type="button" class="secondary">Добавить в программу<small>Сохранить выбор без загрузки</small></button></div></div><button id="singleApplyRetry" type="button" hidden>Повторить выбранное действие</button><button id="singleVideoBack" type="button" class="secondary">Назад / отменить</button>'));
+    byId("singleWatchOnline").addEventListener("click",()=>run(()=>applySingleVideo("WATCH_ONLINE")));byId("singleQueueOnline").addEventListener("click",()=>run(()=>applySingleVideo("QUEUE_ONLINE")));byId("singleWatchSave").addEventListener("click",()=>run(()=>applySingleVideo("WATCH_SAVE")));byId("singleDownloadLater").addEventListener("click",()=>run(()=>applySingleVideo("DOWNLOAD_LATER")));byId("singleAddOnly").addEventListener("click",()=>run(()=>applySingleVideo("ADD")));byId("singleApplyRetry").addEventListener("click",()=>run(()=>applySingleVideo(singleApplyReceipt?.action,true)));byId("singleVideoBack").addEventListener("click",()=>run(async()=>{await cancelVideoPreview();importSingleLink="";importStep=1;syncImportFlow();}));byId("singlePreviewRetry").addEventListener("click",()=>run(()=>beginVideoPreview(importSingleLink)));byId("singlePreviewGroup").addEventListener("change",()=>byId("singleNewGroupLabel").hidden=byId("singlePreviewGroup").value!=="__new");
 }

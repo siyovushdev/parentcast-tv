@@ -11,7 +11,11 @@ sealed interface ProgrammeCommand {
     data class RemoveVideos(val videoIds: List<String>): ProgrammeCommand
     data class Favorite(val videoId: String,val value: Boolean): ProgrammeCommand
     data class PlayNext(val videoId: String?): ProgrammeCommand
+    data class EnqueueOnline(val entry: OnlineQueueEntry): ProgrammeCommand
+    data class RemoveOnline(val entry: OnlineQueueEntry): ProgrammeCommand
+    data class ReorderOnline(val entries: List<OnlineQueueEntry>): ProgrammeCommand
     data class StopAfter(val value: Boolean): ProgrammeCommand
+    data class Repeat(val mode: RepeatMode): ProgrammeCommand
     data class AddBookmark(val videoId: String,val name: String,val positionMs: Long): ProgrammeCommand
     data class DeleteBookmark(val videoId: String,val bookmarkId: String): ProgrammeCommand
     data class Undo(val id: String): ProgrammeCommand
@@ -29,6 +33,7 @@ fun QueueState.applyProgramme(command: ProgrammeCommand): QueueState {
         return copy(items=newItems,groups=newGroups,favorites=newFavorites,currentIndex=index,
             positionMs=if(keptIndex>=0)positionMs else 0,finished=finished&&keptIndex>=0,
             activeGroupId=activeGroupId?.takeIf { id -> newGroups.any { it.id==id && current?.videoId in it.videoIds } },
+            onlineGroupId=onlineGroupId?.takeIf { id -> newGroups.any { it.id==id } },
             playNext=playNext?.takeIf { n -> newItems.any { it.videoId==n.videoId } },
             childScreen=childScreen.copy(groupIds=childScreen.groupIds.filter { id -> newGroups.any { it.id==id } }))
     }
@@ -82,6 +87,14 @@ fun QueueState.applyProgramme(command: ProgrammeCommand): QueueState {
             copy(playNext=command.videoId?.let(::NextVideo))
         }
         is ProgrammeCommand.StopAfter -> copy(stopAfterCurrent=command.value)
+        is ProgrammeCommand.EnqueueOnline -> enqueueOnline(command.entry)
+        is ProgrammeCommand.RemoveOnline -> copy(onlineQueue = upcomingOnline().filterNot { it == command.entry })
+        is ProgrammeCommand.ReorderOnline -> {
+            val pending = upcomingOnline()
+            require(command.entries.size == pending.size && command.entries.toSet() == pending.toSet())
+            copy(onlineQueue = command.entries)
+        }
+        is ProgrammeCommand.Repeat -> copy(repeatMode=command.mode)
         is ProgrammeCommand.AddBookmark -> {
             selected(listOf(command.videoId));require(progress.values.sumOf { it.bookmarks.size }<1000);val old=progress[command.videoId] ?: VideoProgress()
             require(old.durationMs<=0 || command.positionMs<=old.durationMs)

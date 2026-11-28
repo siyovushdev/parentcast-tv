@@ -148,7 +148,11 @@ function renderState() {
     byId("displayMessage").textContent = state.displayReady === false ? "На телевизоре открыт другой экран. Для просмотра откройте ParentCast; очередь и загрузки можно готовить здесь." : "";
     const current = state.currentIndex >= 0 ? state.currentIndex + 1 : 0;
     const activeGroup = (state.groups || []).find(g=>g.id === state.activeGroupId);
-    byId("queueSummary").textContent = activeGroup ? `Плейлист «${activeGroup.name}»: ${activeGroup.videoIds.indexOf(state.items[state.currentIndex]?.videoId)+1}/${activeGroup.videoIds.length}. Позиция ${resumeTime(state.positionMs)}. В конце — остановка.` : `Элемент ${current}/${state.items.length}; позиция ${Math.floor(state.positionMs / 1000)} с; intent ${state.intent}; версия ${state.queueVersion}`;
+    const repeatLabel = state.programme?.repeatMode === "ONE" ? "Повтор ролика" :
+        state.programme?.repeatMode === "PLAYLIST" ? "Повтор плейлиста" : "В конце — остановка";
+    byId("queueSummary").textContent = activeGroup
+        ? `Плейлист «${activeGroup.name}» · ${state.programme?.onlinePlaylist ? "Онлайн · " : ""}${activeGroup.videoIds.indexOf(currentItem?.videoId)+1}/${activeGroup.videoIds.length} · Позиция ${resumeTime(state.positionMs)} · ${repeatLabel}`
+        : `Элемент ${current}/${state.items.length} · Позиция ${resumeTime(state.positionMs)}`;
     byId("updatedAt").textContent = `Обновлено плеером: ${new Date(state.updatedAtMs).toLocaleString()}`;
     byId("playbackError").textContent = state.error && (state.error.diagnostic || "").includes("PREPARATION_REQUIRED")
         ? "Для VK нажмите «Подготовить очередь / продолжить» и дождитесь готовности файла."
@@ -770,15 +774,16 @@ function selectedPayload() {
     return payload;
 }
 
-async function applyPreview(download = false) {
+async function applyPreview(download = false, queueOnline = false) {
     if (!state) return;
     const payload = {...selectedPayload(), queueVersion: state.queueVersion, idempotencyKey: commandKey()};
     if(Array.isArray(state.groups))payload.groupName=byId("playlistGroupName").value.trim();
+    if(queueOnline)payload.queueOnline=true;
     return withBusy("apply", async () => {
         try {
             const after=download && typeof importDownloadPlan === "function" ? importDownloadPlan() : null;
             await perform(`apply-preview-${commandKey()}`, "/api/playlists/apply", payload, after);
-            if(!download && typeof showFamilyPage === "function")showFamilyPage("library");
+            if(!download && typeof showFamilyPage === "function")showFamilyPage(queueOnline?"remote":"library");
         } catch (error) {
             byId("playlistMessage").textContent = isQueueVersionConflict(error)
                 ? "Очередь изменилась. Проверьте актуальную очередь и нажмите «Добавить выбранные» снова для нового подтверждения."

@@ -1,5 +1,8 @@
 package dev.siyovush.parentcast.tv.prepared
 
+import dev.siyovush.parentcast.tv.queue.OnlineQueueEntry
+import dev.siyovush.parentcast.tv.queue.QueueItem
+import dev.siyovush.parentcast.tv.queue.QueueState
 import dev.siyovush.parentcast.tv.youtube.*
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -162,6 +165,8 @@ class PreparedLibraryTest {
         assertEquals(listOf(first,second,"video000003"),library.snapshot().plan)
         library.syncQueue(q.copy(intent=dev.siyovush.parentcast.tv.queue.PlaybackIntent.PAUSE))
         assertEquals(other.videoIds,library.snapshot().plan)
+        library.syncQueue(q.copy(onlineGroupId=group.id))
+        assertEquals(other.videoIds,library.snapshot().plan)
     }
 
     @Test fun choosingEarlierUnpreparedVideoPreemptsLaterTransferWithoutDeletingItsPartial() = runBlocking {
@@ -175,6 +180,19 @@ class PreparedLibraryTest {
         library.schedule(listOf(first,second));old.join();assertTrue(File(storage.track(second).path+".part").exists())
         block=false;library.runWorker();assertEquals(listOf(second,first,second),order)
         assertTrue(library.snapshot().entries.values.all {it.status==PreparationStatus.READY})
+    }
+
+    @Test fun schedulingAnOnlineVideoDoesNotEnrollItInTheImplicitDownloadPlan() = runBlocking {
+        val source = object : YouTubeSource { override suspend fun resolve(videoId: String) = video(videoId) }
+        val library = PreparedLibrary(store(), source, downloader(), this, { _, _, _ -> })
+        library.configure(true, listOf(first))
+        val queue = QueueState(items = listOf(QueueItem(first, first), QueueItem(second, second)), currentIndex = 0)
+            .enqueueOnline(OnlineQueueEntry(videoId = second))
+        library.syncQueue(queue)
+        assertEquals(listOf(first), library.snapshot().plan)
+        library.configure(true, listOf(first, second), explicitSelection = true)
+        library.syncQueue(queue)
+        assertEquals(listOf(first, second), library.snapshot().plan)
     }
 
     @Test fun removingActiveVideoCancelsItBeforePreparingNext() = runBlocking {
