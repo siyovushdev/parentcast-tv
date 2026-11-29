@@ -14,8 +14,8 @@ data class VideoProgress(val positionMs: Long = 0, val durationMs: Long = 0,
     val bookmarks: List<VideoBookmark> = emptyList()) {
     init { require(positionMs >= 0 && durationMs >= 0 && lastPlayedAtMs >= 0); require(bookmarks.size <= 100 && bookmarks.map { it.id }.distinct().size == bookmarks.size) }
 }
-data class NextVideo(val videoId: String, val inFlight: Boolean = false, val returnVideoId: String? = null, val returnGroupId: String? = null) {
-    init { require(validProgrammeVideoId(videoId)); require(returnVideoId == null || validProgrammeVideoId(returnVideoId)) }
+data class NextVideo(val videoId: String, val inFlight: Boolean = false, val returnVideoId: String? = null, val returnGroupId: String? = null, val online: Boolean = false) {
+    init { require(if (online) OnlineMediaIds.isOnline(videoId) else validProgrammeVideoId(videoId)); require(returnVideoId == null || validProgrammeVideoId(returnVideoId)) }
 }
 data class OnlineQueueEntry(val videoId: String? = null, val groupId: String? = null) {
     init {

@@ -182,7 +182,7 @@ internal class ParentCastRuntime(
     private fun warmNextOnline(snapshot: CoordinatorSnapshot) {
         val queue = snapshot.queueState
         val next = if (snapshot.live == null && snapshot.status == PlaybackStatus.PLAYING &&
-            !queue.stopAfterCurrent && (queue.onlineQueue.isNotEmpty() || queue.activeOnlineEntry != null)) queue.afterCompletion() else null
+            !queue.stopAfterCurrent && (queue.onlineQueue.isNotEmpty() || queue.activeOnlineEntry != null || queue.playNext?.online == true)) queue.afterCompletion() else null
         val id = next?.currentItem?.takeIf { next.onlinePlaybackRequested && !next.finished &&
             !it.local && it.videoId != queue.currentItem?.videoId }?.videoId
         if (id == warmupId) return

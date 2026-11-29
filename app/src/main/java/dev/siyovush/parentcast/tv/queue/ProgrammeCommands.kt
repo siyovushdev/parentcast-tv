@@ -10,7 +10,7 @@ sealed interface ProgrammeCommand {
     data class Membership(val videoIds: List<String>,val fromGroupId: String?,val toGroupId: String?,val mode: String): ProgrammeCommand
     data class RemoveVideos(val videoIds: List<String>): ProgrammeCommand
     data class Favorite(val videoId: String,val value: Boolean): ProgrammeCommand
-    data class PlayNext(val videoId: String?): ProgrammeCommand
+    data class PlayNext(val videoId: String?, val online: Boolean = false): ProgrammeCommand
     data class EnqueueOnline(val entry: OnlineQueueEntry): ProgrammeCommand
     data class RemoveOnline(val entry: OnlineQueueEntry): ProgrammeCommand
     data class ReorderOnline(val entries: List<OnlineQueueEntry>): ProgrammeCommand
@@ -84,7 +84,9 @@ fun QueueState.applyProgramme(command: ProgrammeCommand): QueueState {
             // Replacing an active one-shot would discard its saved return playlist.
             if(playNext?.inFlight==true)throw ProgrammeConflict("PLAY_NEXT_IN_PROGRESS")
             if(command.videoId!=null){selected(listOf(command.videoId));require(command.videoId!=currentItem?.videoId)}
-            copy(playNext=command.videoId?.let(::NextVideo))
+            val next = command.videoId?.let { NextVideo(it, online = command.online) }
+            val pending = if (command.online) upcomingOnline().filterNot { it.videoId == command.videoId && it.videoId != null } else onlineQueue
+            copy(playNext = next, onlineQueue = pending)
         }
         is ProgrammeCommand.StopAfter -> copy(stopAfterCurrent=command.value)
         is ProgrammeCommand.EnqueueOnline -> enqueueOnline(command.entry)

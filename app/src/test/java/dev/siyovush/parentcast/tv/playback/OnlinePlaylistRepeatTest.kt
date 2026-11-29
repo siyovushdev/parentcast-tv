@@ -168,4 +168,26 @@ class OnlinePlaylistRepeatTest {
         assertEquals(1, loop.repeatsCompleted)
         assertTrue(loop.afterCompletion().afterCompletion().finished)
     }
+
+    @Test fun immediateOnlineVideoPreservesPlaylistAndTheRemainingOnlineQueue() {
+        val later = QueueItem("later", "video000005")
+        val current = stored.copy(items = stored.items + later, currentIndex = stored.items.indexOf(second),
+            activeGroupId = group.id, onlineGroupId = group.id, intent = PlaybackIntent.PLAY,
+            activeOnlineEntry = OnlineQueueEntry(groupId = group.id))
+            .enqueueOnline(OnlineQueueEntry(videoId = later.videoId))
+            .enqueueOnline(OnlineQueueEntry(videoId = outside.videoId))
+        val scheduled = current.applyProgramme(ProgrammeCommand.PlayNext(outside.videoId, online = true))
+        assertEquals(listOf(OnlineQueueEntry(videoId = later.videoId)), scheduled.onlineQueue)
+        assertEquals(second, scheduled.currentItem)
+        val inserted = QueueSnapshotCodec.decode(QueueSnapshotCodec.encode(scheduled)).afterCompletion()
+        assertEquals(outside, inserted.currentItem)
+        assertTrue(inserted.onlineSingleActive)
+        val resumed = QueueSnapshotCodec.decode(QueueSnapshotCodec.encode(inserted)).afterCompletion()
+        assertEquals(first, resumed.currentItem)
+        assertTrue(resumed.onlinePlaylistActive)
+        assertEquals(later, resumed.afterCompletion().currentItem)
+        val stopped = scheduled.copy(stopAfterCurrent = true).afterCompletion()
+        assertEquals(PlaybackIntent.STOP, stopped.intent)
+        assertEquals(scheduled.playNext, stopped.playNext)
+    }
 }

@@ -40,6 +40,7 @@ const server=http.createServer(async(req,res)=>{
  else if(pathname==='/api/devices')result={devices:[]};
  else if(pathname==='/api/collections')result={collections:[]};
  else if(pathname==='/api/iptv/catalog')result=tvCatalog;
+ else if(pathname==='/api/iptv/play')result=tvCatalog;
  else if(pathname==='/api/iptv/approve-selected'){
   for(const spec of body.streams){
    const stream=tvCatalog.channels.find(c=>c.key===spec.channelKey).streams.find(s=>s.id===spec.streamId&&s.url===spec.url);
@@ -95,12 +96,14 @@ const server=http.createServer(async(req,res)=>{
  else if(pathname==='/api/video/cancel')result={preview:{...clip,status:'CANCELLED'}};
  else if(pathname==='/api/video/apply'){
   assert.equal(body.queueVersion,state.queueVersion);
-  if(body.action==='QUEUE_ONLINE'){
+  if(body.action==='QUEUE_ONLINE'||body.action==='PLAY_NEXT_ONLINE'){
    assert.equal(body.storageVersion,undefined);
    assert.equal(body.qualityId,undefined);
    if(!state.items.some(i=>i.videoId===clip.videoId))state.items.push({...clip,queueItemId:'new-online',local:false});
-   queueOnline({videoId:clip.videoId,groupId:null});
-   changed();result={videoId:clip.videoId,queueVersion:state.queueVersion,stage:'QUEUED_ONLINE'};
+   if(body.action==='PLAY_NEXT_ONLINE'){
+    state.programme.playNextVideoId=clip.videoId;state.programme.nextVideoId=clip.videoId;state.programme.nextGroupId=null;state.programme.nextOnline=true;
+   }else queueOnline({videoId:clip.videoId,groupId:null});
+   changed();result={videoId:clip.videoId,queueVersion:state.queueVersion,stage:body.action==='PLAY_NEXT_ONLINE'?'SCHEDULED_NEXT':'QUEUED_ONLINE'};
   }else{
    if(!['ADD','WATCH_ONLINE'].includes(body.action))assert.equal(body.storageVersion,storage.storageVersion);
    if(body.action!=='ADD')assert(['q480','q720'].includes(body.qualityId));
@@ -138,6 +141,23 @@ try{
  const click=async selector=>{assert(await ev(`!!document.querySelector(${JSON.stringify(selector)})`),'Missing '+selector);await ev(`document.querySelector(${JSON.stringify(selector)}).click()`);};
  const screenshot=async name=>{const shot=await send('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(shot.data,'base64'));};
  await send('Runtime.enable');await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:1280,height:1000,deviceScaleFactor:1,mobile:false});await send('Page.addScriptToEvaluateOnNewDocument',{source:'localStorage.setItem("parentcast.device.v1",JSON.stringify({deviceId:"fixture",token:"fixture-only"}));window.confirm=()=>true;'});await send('Page.navigate',{url:'http://127.0.0.1:'+port+'/'});await wait('typeof state!=="undefined"&&!!state?.programme&&document.querySelectorAll(".library-card").length===3');
+ assert.equal(await ev('familyPage'),'remote');
+ for(const [width,height] of [[320,640],[390,844],[430,932]]){
+  await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  assert.deepEqual(await ev(`(() => {
+   const nav = document.querySelector('.app-nav').getBoundingClientRect();
+   const player = document.querySelector('.now-bar').getBoundingClientRect();
+   const usable = id => {
+    const target = byId(id), rect = target.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+    return rect.height >= 44 && rect.top >= 0 && rect.bottom <= player.top && target.contains(hit);
+   };
+   return {pause:usable('resumePlayback'), next:usable('remoteNext'), volume:usable('playbackVolume'),
+    nextTitle:byId('nextVideoTitle').getBoundingClientRect().bottom <= player.top, bars:nav.top >= player.bottom};
+  })()`),{pause:true,next:true,volume:true,nextTitle:true,bars:true},`Controls must fit and be tappable at ${width}×${height}`);
+ }
+ await screenshot('mobile-quick-remote');
+ await send('Emulation.setDeviceMetricsOverride',{width:1280,height:1000,deviceScaleFactor:1,mobile:false});
  await ev('showFamilyPage("remote");document.getElementById("openStockLauncher").click();document.getElementById("openStockLauncher").click()');
  await wait('document.getElementById("launcherMessage").textContent==="Открываем штатный лаунчер."');
  assert.equal(requests.filter(r=>r.path==='/api/device/open-launcher').length,1);
@@ -227,6 +247,7 @@ try{
  await wait('state.programme.onlineQueue.length===0');
  await ev('showFamilyPage("add");document.getElementById("playlistUrl").value="https://youtu.be/video000099"');
  await click('#playlistPreviewButton');await wait('videoPreview?.status==="COMPLETE"');
+ await click('#singleOptions summary');
  await click('#singleQueueOnline');await wait('familyPage==="remote"&&!videoPreviewBusy');
  assert.equal(state.programme.onlineQueue[0].videoId,clip.videoId);
  await ev('showFamilyPage("add");document.getElementById("playlistUrl").value="https://youtube.com/playlist?list=PLfixture"');
@@ -285,8 +306,24 @@ try{
  await ev('const volumeTest=byId("playbackVolume");volumeTest.value="37";volumeTest.dispatchEvent(new Event("change"))');
  await wait('state.volumePercent===37&&!byId("playbackVolume").disabled');
  assert.equal(await ev('byId("playbackVolumeValue").textContent'),'37%');
+ assert.equal(await ev('byId("resumePlayback").dataset.playback'),'PAUSE_RESUME');
+ assert.deepEqual([state.currentIndex,state.positionMs,state.intent,state.status,state.playbackGeneration],playingBeforeOrder);
+ await ev('showFamilyPage("add");byId("playlistUrl").value="https://youtu.be/video000099"');
+ await ev('byId("playlistUrl").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+ await wait('videoPreview?.status==="COMPLETE"&&!byId("singlePlayNext").disabled');
+ assert.deepEqual(await ev('[...document.querySelectorAll(".single-primary button")].map(button=>button.textContent)'),['Смотреть сейчас','Поставить следующим']);
+ assert.equal(await ev('byId("singleOptions").open'),false);
+ await ev('byId("singlePlayNext").click();byId("singlePlayNext").click()');
+ await wait('familyPage==="remote"&&programmeData()?.playNextVideoId==="video000099"');
+ const scheduled=requests.filter(r=>r.path==='/api/video/apply'&&r.body.action==='PLAY_NEXT_ONLINE');
+ assert.equal(scheduled.length,1);
+ assert.equal(scheduled[0].body.storageId,undefined);
+ assert.equal(scheduled[0].body.qualityId,undefined);
  assert.deepEqual([state.currentIndex,state.positionMs,state.intent,state.status,state.playbackGeneration],playingBeforeOrder);
  await ev('showFamilyPage("iptv")');
+ await wait('byId("iptvChannels").textContent.includes("Пока нет разрешённых")');
+ assert.equal(await ev('byId("iptvManagement").hidden'),true);
+ await click('#iptvManageView');
  await wait('byId("iptvChannels").querySelectorAll(".iptv-channel").length===2');
  assert.deepEqual(await ev('[...byId("iptvChannels").querySelectorAll("h3")].map(n=>n.textContent)'),['Русский детский','English Kids']);
  await click('#iptvChannels .iptv-channel:first-child .iptv-approval-choice input');
@@ -302,8 +339,19 @@ try{
  assert.deepEqual(bulkApproval[0].body.streams.map(s=>s.streamId),['russian-sd','english-sd']);
  assert.equal(tvCatalog.channels[0].streams[0].approved,false);
  assert.equal(requests.filter(r=>r.path==='/api/iptv/play').length,0);
+ await click('#iptvWatchView');
+ assert.equal(await ev('byId("iptvManagement").hidden'),true);
+ assert.deepEqual(await ev('[...byId("iptvChannels").querySelectorAll(".iptv-watch-card h3")].map(n=>n.textContent)'),['Русский детский','English Kids']);
+ assert.equal(await ev('byId("iptvChannels").querySelectorAll(".iptv-url").length'),0);
+ tvCatalog.channels[0].favorite=true;
+ await ev('refreshIptvCatalog()');await wait('iptvCatalog.channels[0].favorite');
+ await ev('byId("iptvFilter").value="favorites";byId("iptvFilter").dispatchEvent(new Event("change"))');
+ assert.deepEqual(await ev('[...byId("iptvChannels").querySelectorAll(".iptv-watch-card h3")].map(n=>n.textContent)'),['English Kids']);
+ await click('.iptv-watch-card .iptv-watch-actions button');
+ await wait('byId("iptvMessage").textContent.includes("Включаем прямой эфир")');
+ assert.equal(requests.filter(r=>r.path==='/api/iptv/play').at(-1).body.streamId,'english-sd');
  await ev('showFamilyPage("remote")');
  await ev('state.live={};renderExperience()');assert.equal(await ev('document.getElementById("repeatMode").closest(".playback-extras").hidden'),true);
  assert.equal(await ev('byId("playbackVolume").closest("label").hidden'),false);
- assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop/mobile320, online queue editing, bulk exact IPTV approval across filters, Russian-first display, existing playback and import controls. Synthetic API only.');await send('Browser.close');
+ assert.deepEqual(errors,[]);console.log('PASS: real Chrome desktop and mobile 320/390/430, accessible playback controls, preview and schedule-next, online queue editing, approved IPTV browsing and bulk approvals. Synthetic API only.');await send('Browser.close');
 }finally{ws?.close();if(chrome.exitCode===null)chrome.kill('SIGTERM');await new Promise(r=>server.close(r));}

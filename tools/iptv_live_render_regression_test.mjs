@@ -39,7 +39,7 @@ function fixture() {
   const noOp = () => {};
   const context = {
     state, byId, statusNames: {PLAYING: 'Идёт просмотр'}, currentThumbnailId: null,
-    iptvCatalog: {channels: [{key: 'channel@SD', name: 'Approved live channel'}]},
+    iptvCatalog: {channels: [{key: 'channel@SD', name: 'Approved live channel'}]}, iptvManaging: false, iptvPlayingChannel: null,
     document: {querySelectorAll: () => []},
     resumeTime: x => String(x), formatDuration: x => String(x), storageSize: x => String(x),
     appendVideoThumbnail: (_container, id) => thumbnails.push(id),
@@ -49,6 +49,7 @@ function fixture() {
     videoCanWatch: () => true, experienceBusy: false, programmeEditor: null,
     updateExperienceRows: noOp, updateSelectionToolbar: noOp, renderChildSettings: noOp,
     renderProgrammeHistory: noOp, renderOnlineQueue: noOp, syncImportFlow: noOp,
+    updateSingleVideoActions: noOp, renderIptvCatalog: noOp,
   };
   function render(liveMode) {
     Object.assign(state, {

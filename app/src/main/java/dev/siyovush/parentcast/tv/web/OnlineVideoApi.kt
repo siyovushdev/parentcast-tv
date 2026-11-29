@@ -94,9 +94,9 @@ internal class OnlineVideoApi(
         if(record==null){
             val p=synchronized(this){previews[json.getString("previewId")]?.takeIf {it.owner==owner && it.status=="COMPLETE" && now()-it.created<900_000}}
                 ?: return error(409,"PREVIEW_EXPIRED")
-            val action=json.getString("action");require(action in setOf("ADD","DOWNLOAD_LATER","WATCH_SAVE","WATCH_ONLINE","QUEUE_ONLINE"))
+            val action=json.getString("action");require(action in setOf("ADD","DOWNLOAD_LATER","WATCH_SAVE","WATCH_ONLINE","QUEUE_ONLINE","PLAY_NEXT_ONLINE"))
             val version=integer(json,"queueVersion");require(version>=0)
-            val selectQuality = action !in setOf("ADD", "QUEUE_ONLINE")
+            val selectQuality = action !in setOf("ADD", "QUEUE_ONLINE", "PLAY_NEXT_ONLINE")
             val quality=if(selectQuality)json.getString("qualityId") else ""
             if(selectQuality)require(p.data!!.getJSONArray("qualities").let {a->(0 until a.length()).any {a.getJSONObject(it).getString("id")==quality}})
             if(action in setOf("WATCH_SAVE","WATCH_ONLINE") && !displayReady())return error(409,"OPEN_PLAYER_ON_TV")
@@ -105,14 +105,19 @@ internal class OnlineVideoApi(
             require(groupId==null || groupName==null)
             record=JSONObject().put("key",key).put("fingerprint",fingerprint).put("owner",owner).put("videoId",p.videoId)
                 .put("title",p.data!!.optString("title")).put("action",action).put("qualityId",quality).put("expectedVersion",version)
-                .put("storageId",if(action in setOf("ADD","WATCH_ONLINE","QUEUE_ONLINE"))"" else json.getString("storageId"))
-                .put("storageVersion",if(action in setOf("ADD","WATCH_ONLINE","QUEUE_ONLINE"))0 else integer(json,"storageVersion"))
+                .put("storageId",if(action in setOf("DOWNLOAD_LATER","WATCH_SAVE"))json.getString("storageId") else "")
+                .put("storageVersion",if(action in setOf("DOWNLOAD_LATER","WATCH_SAVE"))integer(json,"storageVersion") else 0)
                 .put("groupId",groupId ?: JSONObject.NULL).put("groupName",groupName ?: JSONObject.NULL)
                 .put("created",now()).put("addedVersion",-1).put("done",false)
             saveRecord(record)
         }
         val command=record
         val videoId=command.getString("videoId");val action=command.getString("action")
+        val scheduledStage = when (action) {
+            "QUEUE_ONLINE" -> "QUEUED_ONLINE"
+            "PLAY_NEXT_ONLINE" -> "SCHEDULED_NEXT"
+            else -> null
+        }
         val playKey="$key:play";val addKey="$key:add"
         if(dispatcher.call {coordinator.batchReplay(playKey,fingerprint)}==BatchAddResult.REPLAY){
             command.put("done",true).put("stage","PLAYING");saveRecord(command);return result(command,true)
@@ -127,21 +132,22 @@ internal class OnlineVideoApi(
                 val group=target?.copy(videoIds=(target.videoIds+videoId).distinct()) ?: name?.let {QueueGroup.fixed(key,it,listOf(videoId),QueueGroupSource.CUSTOM)}
                 val added=coordinator.addBatch(listOf(videoId),command.getLong("expectedVersion"),addKey,fingerprint,group=group,
                     titles=mapOf(videoId to cleanVideoTitle(command.getString("title"))),
-                    queueOnline=if (action == "QUEUE_ONLINE") OnlineQueueEntry(videoId=videoId) else null)
+                    queueOnline=if (action == "QUEUE_ONLINE") OnlineQueueEntry(videoId=videoId) else null,
+                    playNextOnline=action == "PLAY_NEXT_ONLINE")
                 Triple(added,coordinator.currentSnapshot().queueState.version,group?.id)
             }
             // A process died after queue commit but before the journal update. Never guess whether
             // the parent subsequently changed playback; present the saved video for explicit action.
             if(response==null){
-                command.put("done",true).put("stage",if (action == "QUEUE_ONLINE") "QUEUED_ONLINE" else "SAVED")
-                if (action != "QUEUE_ONLINE") command.put("error","SAVED_REVIEW_REQUIRED")
+                command.put("done",true).put("stage",scheduledStage ?: "SAVED")
+                if (scheduledStage == null) command.put("error","SAVED_REVIEW_REQUIRED")
                 saveRecord(command);return result(command,true)
             }
             if(response.first !in setOf(BatchAddResult.APPLIED,BatchAddResult.REPLAY))return batchError(response.first)
             command.put("addedVersion",response.second).put("groupId",response.third ?: JSONObject.NULL).put("stage","SAVED");saveRecord(command)
         }
-        if(action=="QUEUE_ONLINE")command.put("stage","QUEUED_ONLINE")
-        if(action !in setOf("ADD", "QUEUE_ONLINE"))try {
+        if(scheduledStage != null)command.put("stage",scheduledStage)
+        if(action != "ADD" && scheduledStage == null)try {
             runBlocking(Dispatchers.IO){
                 if(action=="WATCH_ONLINE")startOnline(videoId,command.getString("qualityId"))
                 else startSaving(videoId,command.getString("qualityId"),command.getString("storageId"),command.getLong("storageVersion"),action=="WATCH_SAVE")
@@ -181,7 +187,11 @@ internal class OnlineVideoApi(
     }
     private fun resultJson(r:JSONObject)=JSONObject().put("videoId",r.getString("videoId")).put("groupId",r.opt("groupId") ?: JSONObject.NULL)
         .put("queueVersion",dispatcher.call {coordinator.currentSnapshot().queueState.version}).put("stage",r.optString("stage","SAVED"))
-        .put("error",r.opt("error") ?: JSONObject.NULL).put("mode",if(r.optString("action")=="WATCH_ONLINE")"ONLINE" else if(r.optString("action")=="ADD")"ADD" else "STREAM_SAVE")
+        .put("error",r.opt("error") ?: JSONObject.NULL).put("mode",when(r.optString("action")) {
+            "WATCH_ONLINE", "PLAY_NEXT_ONLINE" -> "ONLINE"
+            "ADD" -> "ADD"
+            else -> "STREAM_SAVE"
+        })
     private fun result(r:JSONObject,replay:Boolean)=ApiResponse(200,resultJson(r).put("replayed",replay).toString())
     private fun batchError(result:BatchAddResult)=when(result){
         BatchAddResult.CONFLICT->error(409,"QUEUE_VERSION_CONFLICT")

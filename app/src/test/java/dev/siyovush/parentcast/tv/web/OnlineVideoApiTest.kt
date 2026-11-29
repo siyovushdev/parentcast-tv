@@ -101,6 +101,35 @@ class OnlineVideoApiTest {
             assertEquals(0,f.starts);assertEquals(listOf("aqz-KE-bpKQ"),f.coordinator.currentSnapshot().queueState.items.map{it.videoId})
         }finally{f.close()}
     }
+    @Test fun scheduleNextIsAtomicAndIdempotentWithoutPreparingOrStartingPlayback() {
+        val f = Fixture()
+        try {
+            val api = f.api()
+            val preview = f.preview(api)
+            fun schedule(body: JSONObject, key: String) = api.mutate("/api/video/apply", "owner", body, key, key)
+            val empty = f.body(preview, "PLAY_NEXT_ONLINE")
+            assertEquals(409, schedule(empty, "empty-next").code)
+            assertTrue(f.coordinator.currentSnapshot().queueState.items.isEmpty())
+
+            f.coordinator.add("aqz-KE-bpKQ")
+            f.coordinator.play()
+            val before = f.coordinator.currentSnapshot()
+            assertEquals(409, schedule(empty, "stale-next").code)
+            val body = JSONObject().put("previewId", preview).put("action", "PLAY_NEXT_ONLINE")
+                .put("queueVersion", before.queueState.version)
+            val accepted = schedule(body, "valid-next")
+            assertEquals(200, accepted.code)
+            assertEquals("SCHEDULED_NEXT", JSONObject(accepted.body).getString("stage"))
+            val after = f.coordinator.currentSnapshot()
+            assertEquals(before.queueState.currentItem, after.queueState.currentItem)
+            assertEquals(before.queueState.intent, after.queueState.intent)
+            assertEquals(0, f.starts + f.onlineStarts + f.player.plays)
+            assertEquals(NextVideo(id, online = true), f.store.read().playNext)
+            assertTrue(f.store.read().afterCompletion().onlinePlaybackRequested)
+            assertEquals(200, schedule(body, "valid-next").code)
+            assertEquals(after.queueState, f.coordinator.currentSnapshot().queueState)
+        } finally { f.close() }
+    }
     @Test fun onlineNeedsNoStorageAndReplayAfterStopNeverRestartsIt(){
         val f=Fixture();try {
             val api=f.api();val body=f.body(f.preview(api),"WATCH_ONLINE").apply {remove("storageId");remove("storageVersion")}

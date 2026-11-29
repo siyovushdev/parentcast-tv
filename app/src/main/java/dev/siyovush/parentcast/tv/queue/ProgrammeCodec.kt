@@ -19,7 +19,7 @@ internal object ProgrammeCodec {
         .put("childScreen",JSONObject().put("enabled",s.childScreen.enabled).put("groupIds",JSONArray(s.childScreen.groupIds)))
         .put("progress",JSONObject().apply { s.progress.forEach { (id,p) -> put(id,JSONObject().put("positionMs",p.positionMs).put("durationMs",p.durationMs).put("status",p.status.name).put("lastPlayedAtMs",p.lastPlayedAtMs)
             .put("bookmarks",JSONArray().apply { p.bookmarks.forEach { put(JSONObject().put("id",it.id).put("name",it.name).put("positionMs",it.positionMs)) } })) } })
-        .put("playNext",s.playNext?.let { JSONObject().put("videoId",it.videoId).put("inFlight",it.inFlight).put("returnVideoId",it.returnVideoId ?: JSONObject.NULL).put("returnGroupId",it.returnGroupId ?: JSONObject.NULL) } ?: JSONObject.NULL)
+        .put("playNext",s.playNext?.let { JSONObject().put("videoId",it.videoId).put("inFlight",it.inFlight).put("returnVideoId",it.returnVideoId ?: JSONObject.NULL).put("returnGroupId",it.returnGroupId ?: JSONObject.NULL).put("online",it.online) } ?: JSONObject.NULL)
         .put("onlineQueue", JSONArray(s.upcomingOnline().map(::onlineEntry)))
         .put("activeOnlineEntry", s.activeOnlineEntry?.let(::onlineEntry) ?: JSONObject.NULL)
         .put("undo",s.undo?.let { JSONObject().put("id",it.id).put("label",it.label).put("before",structure(it.before)).put("afterFingerprint",it.afterFingerprint) } ?: JSONObject.NULL)
@@ -29,7 +29,7 @@ internal object ProgrammeCodec {
             VideoProgress(v.getLong("positionMs"),v.getLong("durationMs"),VideoWatchStatus.valueOf(v.getString("status")),v.getLong("lastPlayedAtMs"),v.getJSONArray("bookmarks").let { a -> List(a.length()) { a.getJSONObject(it).let { b -> VideoBookmark(b.getString("id"),b.getString("name"),b.getLong("positionMs")) } } }) } }.orEmpty()
         return s.copy(progress=progress, favorites=p.optJSONArray("favorites")?.let(::strings)?.toSet().orEmpty(),stopAfterCurrent=p.optBoolean("stopAfterCurrent"),
             childScreen=p.optJSONObject("childScreen")?.let { ChildScreen(it.getBoolean("enabled"),strings(it.getJSONArray("groupIds"))) } ?: ChildScreen(),
-            playNext=p.optJSONObject("playNext")?.let { NextVideo(it.getString("videoId"),it.getBoolean("inFlight"),nullable(it,"returnVideoId"),nullable(it,"returnGroupId")) },
+            playNext=p.optJSONObject("playNext")?.let { NextVideo(it.getString("videoId"),it.getBoolean("inFlight"),nullable(it,"returnVideoId"),nullable(it,"returnGroupId"),it.optBoolean("online")) },
             onlineQueue=p.optJSONArray("onlineQueue")?.let { a -> List(a.length()) { readOnlineEntry(a.getJSONObject(it)) } }.orEmpty(),
             activeOnlineEntry=p.optJSONObject("activeOnlineEntry")?.let(::readOnlineEntry),
             undo=p.optJSONObject("undo")?.let { ProgrammeUndo(it.getString("id"),it.getString("label"),readStructure(it.getJSONObject("before")),it.getString("afterFingerprint")) })
