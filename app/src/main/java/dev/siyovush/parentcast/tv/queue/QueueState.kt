@@ -81,7 +81,8 @@ data class QueueState(
 
     val activeGroup: QueueGroup? get() = groups.find { it.id == activeGroupId }
     val onlinePlaylistActive: Boolean get() = activeGroupId != null && activeGroupId == onlineGroupId
-    val onlineSingleActive: Boolean get() = activeOnlineEntry?.videoId?.let { it == currentItem?.videoId } == true
+    val onlineSingleActive: Boolean get() = activeOnlineEntry?.videoId?.let { it == currentItem?.videoId } == true ||
+        playNext?.let { it.inFlight && it.online && it.videoId == currentItem?.videoId } == true
     val onlinePlaybackRequested: Boolean get() = onlinePlaylistActive || onlineSingleActive
 
     fun onlineEntryVideo(entry: OnlineQueueEntry): QueueItem? {
@@ -179,7 +180,7 @@ data class QueueState(
     fun stop(): QueueState = copy(intent = PlaybackIntent.STOP)
 
     fun afterCompletion(): QueueState {
-        if (stopAfterCurrent && upcomingOnline().isNotEmpty())
+        if (stopAfterCurrent && (upcomingOnline().isNotEmpty() || playNext?.online == true))
             return copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
         if (stopAfterCurrent || intent != PlaybackIntent.PLAY) return nextIgnoringOnlineQueue(false)
         queuedOnlineSuccessor()?.let { return it }
@@ -213,15 +214,20 @@ data class QueueState(
         if (items.isEmpty()) return this
         playNext?.let { queued ->
             if (!queued.inFlight) {
-                val ordinary = copy(playNext = null).nextIgnoringOnlineQueue(repeatPlaylist)
+                val following = copy(playNext = null).nextIgnoringOnlineQueue(repeatPlaylist)
+                val ordinary = if (queued.online && !following.finished && following.currentItem?.videoId == queued.videoId)
+                    following.nextIgnoringOnlineQueue(repeatPlaylist) else following
                 return copy(currentIndex = items.indexOfFirst { it.videoId == queued.videoId }, activeGroupId = null,
                     positionMs = 0, finished = false, repeatsCompleted = ordinary.repeatsCompleted,
                     playNext = queued.copy(inFlight = true, returnVideoId = ordinary.currentItem?.videoId?.takeUnless { ordinary.finished }, returnGroupId = ordinary.activeGroupId))
             }
             val index = items.indexOfFirst { it.videoId == queued.returnVideoId }
             val returnGroupAvailable = queued.returnGroupId == null || groups.any { it.id == queued.returnGroupId && queued.returnVideoId in it.videoIds }
-            return if (index < 0 || !returnGroupAvailable) copy(playNext = null, positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
-                else copy(playNext = null, currentIndex = index, positionMs = 0, finished = false,
+            val resume = copy(playNext = null)
+            val returnsToOnlinePlaylist = index >= 0 && returnGroupAvailable && queued.returnGroupId != null && queued.returnGroupId == activeOnlineEntry?.groupId
+            if (queued.online && !returnsToOnlinePlaylist) resume.queuedOnlineSuccessor()?.let { return it }
+            return if (index < 0 || !returnGroupAvailable) resume.copy(positionMs = 0, intent = PlaybackIntent.STOP, finished = true)
+                else resume.copy(currentIndex = index, positionMs = 0, finished = false,
                     activeGroupId = queued.returnGroupId?.takeIf { id -> groups.any { it.id == id && items[index].videoId in it.videoIds } })
         }
         activeGroup?.let { group ->

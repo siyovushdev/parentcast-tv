@@ -86,7 +86,7 @@ context.responseCatalog = responseCatalog;
 vm.runInContext("iptvCatalog = responseCatalog; byId('iptvFilter').value = 'mine'; renderIptvCatalog();", context);
 assert(byId("iptvChannels").children[0].textContent.includes("Пока нет разрешённых каналов"));
 
-vm.runInContext("byId('iptvFilter').value = 'all'; renderIptvCatalog();", context);
+vm.runInContext("iptvManaging = true; byId('iptvFilter').value = 'all'; renderIptvCatalog();", context);
 assert(find(byId("iptvChannels"), node => node.tagName === "H3")[0].textContent === channel.name);
 assert(find(byId("iptvChannels"), node => node.tagName === "TEXTAREA")[0].value === channel.notes);
 assert(find(byId("iptvChannels"), node => node.className === "iptv-epg")[0].textContent.includes("Сейчас: <b>Current</b>"));

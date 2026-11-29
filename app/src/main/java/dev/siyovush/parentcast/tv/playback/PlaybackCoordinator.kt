@@ -156,14 +156,15 @@ class PlaybackCoordinator(
     fun additionSummary(commandKey: String): QueueAddition? = state.batchReceipts.find { it.key == commandKey }?.addition
 
     /** One queue transaction; no player calls and no change of playback intent. */
-    fun addBatch(videoIds: List<String>, expectedVersion: Long, commandKey: String, requestFingerprint: String? = null, local: Boolean = false, group: QueueGroup? = null, titles: Map<String,String> = emptyMap(), queueOnline: OnlineQueueEntry? = null): BatchAddResult {
+    fun addBatch(videoIds: List<String>, expectedVersion: Long, commandKey: String, requestFingerprint: String? = null, local: Boolean = false, group: QueueGroup? = null, titles: Map<String,String> = emptyMap(), queueOnline: OnlineQueueEntry? = null, playNextOnline: Boolean = false): BatchAddResult {
         require(videoIds.size in 1..500 && videoIds.all { if(local) Regex("local_[0-9a-f]{32}").matches(it) else dev.siyovush.parentcast.tv.media.OnlineMediaIds.isOnline(it) })
         require(group == null || group.videoIds.containsAll(videoIds.distinct()))
         require(titles.keys.all { it in videoIds } && titles.values.all { it == cleanVideoTitle(it) })
         require(commandKey.length in 8..300)
+        require(!playNextOnline || (!local && queueOnline == null && videoIds.size == 1))
         if (closed) return BatchAddResult.STORAGE_ERROR
         val fingerprint = requestFingerprint ?: java.security.MessageDigest.getInstance("SHA-256")
-            .digest((expectedVersion.toString() + "|" + videoIds.joinToString(",") + (if (local) "|local" else "") + "|" + group.toString() + "|" + titles.toSortedMap().toString() + (queueOnline?.let {"|$it"} ?: "")).toByteArray())
+            .digest((expectedVersion.toString() + "|" + videoIds.joinToString(",") + (if (local) "|local" else "") + "|" + group.toString() + "|" + titles.toSortedMap().toString() + (queueOnline?.let {"|$it"} ?: "") + if (playNextOnline) "|playNextOnline" else "").toByteArray())
             .joinToString("") { "%02x".format(it) }
         val now = System.currentTimeMillis()
         val receipts = state.batchReceipts.filter { now - it.createdAtMs <= 86_400_000L }
@@ -171,6 +172,8 @@ class PlaybackCoordinator(
             return if (it.fingerprint == fingerprint) BatchAddResult.REPLAY else BatchAddResult.KEY_REUSED
         }
         if (state.version != expectedVersion) return BatchAddResult.CONFLICT
+        if (playNextOnline && (state.currentItem == null || state.finished)) throw ProgrammeConflict("NO_CURRENT_VIDEO_FOR_NEXT")
+        if (playNextOnline && state.currentItem?.videoId == videoIds.single()) throw ProgrammeConflict("CURRENT_VIDEO_IN_USE")
         require(group == null || group.videoIds.all { id -> id in videoIds || state.items.any { it.videoId == id } })
         if (receipts.size >= 1000) return BatchAddResult.RECEIPT_LIMIT
         val seen = state.items.mapTo(mutableSetOf()) { it.videoId }
@@ -195,6 +198,10 @@ class PlaybackCoordinator(
         if (queueOnline != null) {
             val queued = updated.enqueueOnline(queueOnline)
             updated = queued.copy(version = queued.version + if (!changed && queued.onlineQueue != updated.onlineQueue) 1 else 0)
+        }
+        if (playNextOnline) {
+            val scheduled = updated.applyProgramme(ProgrammeCommand.PlayNext(videoIds.single(), online = true))
+            updated = scheduled.copy(version = scheduled.version + if (!changed && scheduled != updated) 1 else 0)
         }
         try {
             updated = commitState(updated)

@@ -2,6 +2,8 @@
 
 let iptvCatalog = null;
 let iptvLoading = false;
+let iptvManaging = false;
+let iptvPlayingChannel = null;
 const iptvBusy = new Set();
 const iptvApprovalSelection = new Map();
 const iptvApprovalLimit = 100;
@@ -176,6 +178,11 @@ async function iptvReturnToVideo() {
 }
 function renderIptvLive() {
     const live = state ? state.live : iptvCatalog?.live;
+    const playingChannel = live?.intent === "PLAY" ? live.channelKey : null;
+    if (playingChannel !== iptvPlayingChannel) {
+        iptvPlayingChannel = playingChannel;
+        if (iptvCatalog && !iptvManaging) renderIptvCatalog();
+    }
     byId("iptvLive").hidden = !live;
     byId("playbackTimeline").hidden = !!live;
     document.querySelectorAll('[data-playback="NEXT"]').forEach(button => { button.hidden = !!live; });
@@ -187,14 +194,14 @@ function renderIptvLive() {
     byId("iptvLiveStatus").textContent = `${statusNames[live.status] || live.status} · ${live.intent === "PLAY" ? "воспроизведение" : live.intent === "PAUSE" ? "пауза" : "остановлено"}${live.diagnostics ? " · " + live.diagnostics : ""}`;
     byId("iptvLiveError").textContent = live.error ? `${live.error.kind || "Ошибка"}: ${live.error.diagnostic || "поток недоступен"}` : "";
     byId("iptvLivePause").textContent = live.intent === "PLAY" ? "Пауза" : "Продолжить";
-    byId("resumePlayback").textContent = "Продолжить эфир";
     byId("queueSummary").textContent = "Прямой эфир · позиция видео сохранена отдельно · перемотка недоступна";
 }
 function iptvSortedChannels() {
     const query = byId("iptvSearch").value.trim().toLocaleLowerCase();
     const filter = byId("iptvFilter").value;
-    const sort = byId("iptvSort").value;
+    const sort = iptvManaging ? byId("iptvSort").value : "favorite";
     let channels = (iptvCatalog?.channels || []).filter(channel => {
+        if (!iptvManaging && !iptvApproved(channel)) return false;
         if (filter === "mine" && !iptvApproved(channel)) return false;
         if (filter === "favorites" && !channel.favorite) return false;
         if (!query) return true;
@@ -205,6 +212,33 @@ function iptvSortedChannels() {
     if (sort === "language") channels = channels.slice().sort((a, b) => a.language.localeCompare(b.language) || a.name.localeCompare(b.name, "ru"));
     if (sort === "favorite") channels = channels.slice().sort((a, b) => Number(b.favorite) - Number(a.favorite));
     return channels.sort((a, b) => Number(iptvRussian(b)) - Number(iptvRussian(a)));
+}
+function watchIptvStream(channel, stream) {
+    iptvCommand("/api/iptv/play", iptvSpec(channel, stream), "Включаем прямой эфир. Видеопозиция сохранена.");
+}
+function iptvFavoriteButton(channel, compact = false) {
+    const label = channel.favorite ? "Убрать из избранного" : "Добавить в избранное";
+    const button = iptvButton(compact ? (channel.favorite ? "★" : "☆") : label, () => {
+        iptvCommand("/api/iptv/favorite", {channelKey: channel.key, value: !channel.favorite}, "Избранное сохранено.");
+    });
+    button.setAttribute("aria-label", `${label}: ${channel.name}`);
+    button.setAttribute("aria-pressed", String(channel.favorite));
+    return button;
+}
+function iptvWatchCard(channel) {
+    const approved = channel.streams.filter(stream => stream.approved);
+    const stream = approved.find(stream => !stream.backupOrder) || approved[0];
+    const card = iptvNode("article", "iptv-watch-card");
+    const title = iptvNode("div", "iptv-channel-title");
+    title.append(iptvNode("h3", "", channel.name));
+    if (channel.epg?.current) title.append(iptvNode("p", "muted small", iptvEpgText(channel.epg)));
+    const actions = iptvNode("div", "iptv-watch-actions");
+    const active = iptvPlayingChannel === channel.key;
+    const watch = iptvButton(active ? "Сейчас на ТВ" : "Смотреть", () => watchIptvStream(channel, stream), "");
+    watch.disabled = active;
+    actions.append(watch, iptvFavoriteButton(channel, true));
+    card.append(title, actions);
+    return card;
 }
 function iptvStreamRow(channel, stream) {
     const row = iptvNode("div", "iptv-stream");
@@ -245,9 +279,7 @@ function iptvStreamRow(channel, stream) {
             actions.append(higher, lower);
         }
     }
-    const watch = iptvButton("Показать на ТВ", () => {
-        iptvCommand("/api/iptv/play", iptvSpec(channel, stream), "Включаем прямой эфир. Видеопозиция сохранена.");
-    }, "");
+    const watch = iptvButton("Показать на ТВ", () => watchIptvStream(channel, stream), "");
     watch.disabled = !approved;
     actions.append(watch);
     row.append(actions);
@@ -262,11 +294,7 @@ function iptvChannelCard(channel) {
     title.append(iptvNode("h3", "", channel.name));
     title.append(iptvNode("p", "muted small", `${channel.key} · ${channel.language} · ${iptvOriginNames[channel.origin] || channel.origin} · ${iptvAdsNames[channel.advertising] || channel.advertising}`));
     head.append(title);
-    const favorite = iptvButton(channel.favorite ? "★ Избранное" : "☆ В избранное", () => {
-        iptvCommand("/api/iptv/favorite", {channelKey: channel.key, value: !channel.favorite}, "Избранное сохранено.");
-    });
-    favorite.setAttribute("aria-pressed", String(channel.favorite));
-    head.append(favorite);
+    head.append(iptvFavoriteButton(channel));
     card.append(head);
     if (channel.streams.length === 1 && !channel.streams[0].approved) {
         card.append(iptvApprovalCheckbox(channel, channel.streams[0], "Выбрать канал"));
@@ -330,15 +358,33 @@ function renderIptvCatalog() {
     const channels = iptvSortedChannels();
     if (!channels.length) {
         const filter = byId("iptvFilter").value;
-        const text = filter === "mine" ? "Пока нет разрешённых каналов. Выберите поток и нажмите «Разрешить ребёнку»."
-            : filter === "favorites" ? "Избранных каналов пока нет." : "По вашему запросу ничего не найдено.";
+        const text = byId("iptvSearch").value.trim() ? "По вашему запросу ничего не найдено."
+            : filter === "mine" ? "Пока нет разрешённых каналов. Добавьте их в разделе «Управление каналами»."
+            : filter === "favorites" ? "Избранных каналов пока нет." : "Пока нет кандидатов. Найдите каналы или импортируйте список.";
         container.append(iptvNode("p", "muted", text));
         return;
     }
-    channels.forEach(channel => container.append(iptvChannelCard(channel)));
+    channels.forEach(channel => container.append(iptvManaging ? iptvChannelCard(channel) : iptvWatchCard(channel)));
+}
+
+function showIptvView(managing) {
+    if (iptvManaging === managing) return;
+    iptvManaging = managing;
+    byId("iptvManagement").hidden = !managing;
+    byId("iptvWatchView").classList.toggle("secondary", managing);
+    byId("iptvManageView").classList.toggle("secondary", !managing);
+    byId("iptvWatchView").setAttribute("aria-pressed", String(!managing));
+    byId("iptvManageView").setAttribute("aria-pressed", String(managing));
+    byId("iptvAllChannels").hidden = !managing;
+    byId("iptvAllChannels").disabled = !managing;
+    byId("iptvFilter").value = managing ? "all" : "mine";
+    byId("iptvSearch").value = "";
+    renderIptvCatalog();
 }
 
 byId("iptvSearch").addEventListener("input", renderIptvCatalog);
+byId("iptvWatchView").addEventListener("click", () => showIptvView(false));
+byId("iptvManageView").addEventListener("click", () => showIptvView(true));
 byId("iptvApproveSelected").addEventListener("click", approveIptvSelection);
 byId("iptvClearApprovalSelection").addEventListener("click", clearIptvApprovalSelection);
 byId("iptvFilter").addEventListener("change", renderIptvCatalog);
